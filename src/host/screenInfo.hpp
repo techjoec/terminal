@@ -174,6 +174,7 @@ public:
     bool IsConptyResizePending() const noexcept;
     void WaitForConptyResize() noexcept;
     void RememberBeforeHiding() noexcept;
+    void NotifyResizedWhileHidden() noexcept;
     bool IsUnchangedSinceHidden() const noexcept;
 
     DWORD OutputMode = ENABLE_PROCESSED_OUTPUT | ENABLE_WRAP_AT_EOL_OUTPUT;
@@ -243,6 +244,7 @@ private:
     std::atomic<bool> _conptyRowsMayBeShifted{ false };
     uint32_t _conptyResizeCount = 0;
     uint32_t _conptyResizeCountAsked = 0;
+    bool _resizedWhileHidden = false;
     uint64_t _hiddenMutationId = 0;
     til::point _hiddenCursorPosition;
 

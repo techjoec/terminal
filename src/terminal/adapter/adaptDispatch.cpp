@@ -1749,9 +1749,22 @@ void AdaptDispatch::_SetAlternateScreenBufferMode(const bool enable)
     }
     else
     {
+        const auto wasUsingAltBuffer = _usingAltBuffer;
         _api.UseMainScreenBuffer();
         _usingAltBuffer = false;
+
+        // If the main buffer got reflowed in the meantime, then its cursor moved along with the text,
+        // but the position we saved did not. ConPTY relies on its cursor staying with the text.
+        const auto position = _pages.ActivePage().Cursor().GetPosition();
         CursorRestoreState();
+        if (wasUsingAltBuffer && _api.IsConPTY())
+        {
+            auto& cursor = _pages.ActivePage().Cursor();
+            if (cursor.GetPosition() != position)
+            {
+                cursor.SetPosition(position);
+            }
+        }
     }
 }
 

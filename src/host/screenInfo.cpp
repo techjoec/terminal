@@ -1596,6 +1596,15 @@ void SCREEN_INFORMATION::ResizeFromTerminal(const til::size size)
     {
         LOG_IF_NTSTATUS_FAILED(ResizeScreenBuffer(size, false));
     }
+    else if (_resizedWhileHidden && _isConptyPrimary())
+    {
+        // We're back to the size we had, but the terminal may still have moved our text on the way there.
+        _conptyRowsMayBeShifted.store(true, std::memory_order_relaxed);
+        _conptyResizeCount++;
+        SetConptyCursorPositionMayBeWrong();
+    }
+    _resizedWhileHidden = false;
+
     if (size != _viewport.Dimensions() || _viewport.Origin() != til::point{})
     {
         SetViewport(Viewport::FromDimensions({}, size), true);
@@ -1755,6 +1764,12 @@ void SCREEN_INFORMATION::WaitForConptyResize() noexcept
     }
 
     WaitForConptyCursorPositionToBeSynchronized();
+}
+
+// Called when the terminal gets resized while it shows another screen than this one.
+void SCREEN_INFORMATION::NotifyResizedWhileHidden() noexcept
+{
+    _resizedWhileHidden = true;
 }
 
 void SCREEN_INFORMATION::RememberBeforeHiding() noexcept

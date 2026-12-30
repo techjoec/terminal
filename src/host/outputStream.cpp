@@ -397,6 +397,11 @@ bool ConhostInternalGetSet::ResizeFromTerminal(const til::CoordType sColumns, co
     auto& gci = ServiceLocator::LocateGlobals().getConsoleInformation();
     auto& screenInfo = _io.GetActiveOutputBuffer();
 
+    if (const auto primary = gci.GetVtIo()->GetPrimaryScreen(); primary && primary != &screenInfo)
+    {
+        primary->NotifyResizedWhileHidden();
+    }
+
     if (gci.IsInVtIoMode() && gci.GetVtIo()->GetPrimaryScreen() && &screenInfo == &screenInfo.GetMainBuffer())
     {
         screenInfo.ResizeFromTerminal({ sColumns, sRows });

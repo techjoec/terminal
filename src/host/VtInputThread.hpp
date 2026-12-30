@@ -26,6 +26,7 @@ namespace Microsoft::Console
         [[nodiscard]] HRESULT Start();
         void CaptureNextCursorPositionReport() const noexcept;
         void ExpectForeignCursorPositionReport() const noexcept;
+        void ExpectSizeReport() const noexcept;
         void WaitUntilDA1(DWORD timeout) const noexcept;
 
     private:

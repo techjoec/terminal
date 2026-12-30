@@ -284,6 +284,15 @@ void VtIo::SetTerminalOnAlt(const bool onAlt) noexcept
 
 // The application asked the terminal for the cursor position. The response is for the application,
 // and must not be mistaken for a response to one of our own requests. See WriteDSRCPR().
+// We're about to ask the terminal for the size of its window. The response must not reach the application.
+void VtIo::ExpectSizeReport() const noexcept
+{
+    if (_pVtInputThread)
+    {
+        _pVtInputThread->ExpectSizeReport();
+    }
+}
+
 void VtIo::ExpectCursorPositionReportForApplication() const noexcept
 {
     if (_pVtInputThread)

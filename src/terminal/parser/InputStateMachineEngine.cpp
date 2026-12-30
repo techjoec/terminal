@@ -108,6 +108,16 @@ void InputStateMachineEngine::ExpectForeignCursorPositionReport() noexcept
     _pushCursorPositionReport(false);
 }
 
+// We asked the terminal for the size of its window. Its response is for us, and not for the application.
+// Not every terminal responds, so this doesn't count further than a few.
+void InputStateMachineEngine::ExpectSizeReport() noexcept
+{
+    auto value = _sizeReports.load(std::memory_order_relaxed);
+    while (value < 8 && !_sizeReports.compare_exchange_weak(value, value + 1, std::memory_order_relaxed))
+    {
+    }
+}
+
 // _cursorPositionReports is a queue of bools that fits into an atomic: The low 6 bits hold the number
 // of entries and the other 58 bits hold the entries, oldest first. If it's full, the request isn't tracked.
 void InputStateMachineEngine::_pushCursorPositionReport(const bool ours) noexcept
@@ -557,6 +567,21 @@ bool InputStateMachineEngine::ActionCsiDispatch(const VTID id, const VTParameter
         _encounteredWin32InputModeSequence = true;
         return true;
     }
+    case CsiActionCodes::DTTERM_WindowManipulation:
+        // The terminal's response to our request for the size of its window. It's a resize like any other.
+        if (parameters.at(0).value_or(0) == 8)
+        {
+            auto value = _sizeReports.load(std::memory_order_relaxed);
+            while (value > 0)
+            {
+                if (_sizeReports.compare_exchange_weak(value, value - 1, std::memory_order_relaxed))
+                {
+                    _pDispatch->WindowManipulation(DispatchTypes::WindowManipulationType::ResizeWindowInCharacters, parameters.at(1), parameters.at(2));
+                    return true;
+                }
+            }
+        }
+        return false;
     default:
         return false;
     }

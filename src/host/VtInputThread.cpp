@@ -200,6 +200,12 @@ void VtInputThread::ExpectForeignCursorPositionReport() const noexcept
     engine.ExpectForeignCursorPositionReport();
 }
 
+void VtInputThread::ExpectSizeReport() const noexcept
+{
+    auto& engine = static_cast<InputStateMachineEngine&>(_pInputStateMachine->Engine());
+    engine.ExpectSizeReport();
+}
+
 void VtInputThread::WaitUntilDA1(DWORD timeout) const noexcept
 {
     auto& engine = static_cast<InputStateMachineEngine&>(_pInputStateMachine->Engine());

@@ -1586,6 +1586,7 @@ bool SCREEN_INFORMATION::_askTerminalForCursor()
         // Have the terminal state its size first. We treat its response like any other resize, which makes sure that
         // the cursor position that follows was measured in a window of the size that we have by then. The notice
         // we got about the resize doesn't: It came by another route, and the terminal may be several resizes ahead.
+        gci.GetVtIo()->ExpectSizeReport();
         writer.WriteUTF8("\x1b[18t");
     }
 

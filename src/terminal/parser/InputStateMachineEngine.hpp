@@ -161,6 +161,7 @@ namespace Microsoft::Console::VirtualTerminal
 
         void CaptureNextCursorPositionReport() noexcept;
         void ExpectForeignCursorPositionReport() noexcept;
+        void ExpectSizeReport() noexcept;
         void WaitUntilDA1(DWORD timeout) noexcept;
 
         void UnknownSequence() noexcept override;
@@ -192,6 +193,8 @@ namespace Microsoft::Console::VirtualTerminal
         std::atomic<bool> _receivedDA1{ false };
         // A tiny queue with one entry per DSR CPR that's on its way to the terminal. See _pushCursorPositionReport().
         std::atomic<uint64_t> _cursorPositionReports{ 0 };
+        // The number of window size reports that we asked the terminal for and haven't received yet.
+        std::atomic<int> _sizeReports{ 0 };
 
         void _pushCursorPositionReport(bool ours) noexcept;
         int _popCursorPositionReport() noexcept;

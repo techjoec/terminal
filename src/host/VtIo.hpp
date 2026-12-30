@@ -89,6 +89,7 @@ namespace Microsoft::Console::VirtualTerminal
         bool HasCursorRequests() const noexcept;
         void SetTerminalOnAlt(bool onAlt) noexcept;
         void ExpectCursorPositionReportForApplication() const noexcept;
+        void ExpectSizeReport() const noexcept;
 
     private:
         enum class State : uint8_t

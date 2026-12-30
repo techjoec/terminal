@@ -168,7 +168,10 @@ public:
 
     // ConPTY: The window, and what's on it, belongs to the terminal. These functions keep our copy in step with it.
     void ResizeFromTerminal(til::size size);
-    bool AskTerminalToResize(til::size size);
+    bool IsShownByTerminal() const;
+    void AskTerminalToResize(til::size size);
+    void MarkConptyInSync() noexcept;
+    void TaintWhileHidden() noexcept;
     void RequestConptyResizeSync() noexcept;
     void ApplyConptyResize(uint32_t resizeCount, int64_t row, til::CoordType column, til::point reported);
     bool IsConptyResizePending() const noexcept;
@@ -245,6 +248,7 @@ private:
     uint32_t _conptyResizeCount = 0;
     uint32_t _conptyResizeCountAsked = 0;
     bool _resizedWhileHidden = false;
+    bool _hiddenTainted = false;
     uint64_t _hiddenMutationId = 0;
     til::point _hiddenCursorPosition;
 

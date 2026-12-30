@@ -98,7 +98,56 @@ InputStateMachineEngine::InputStateMachineEngine(std::unique_ptr<IInteractDispat
 
 void InputStateMachineEngine::CaptureNextCursorPositionReport() noexcept
 {
-    _pendingCursorPositionReports.fetch_add(1, std::memory_order_relaxed);
+    _pushCursorPositionReport(true);
+}
+
+// The application asked the terminal for the cursor position as well. Terminals respond in
+// the order they were asked in, so this lets us tell its responses apart from our own.
+void InputStateMachineEngine::ExpectForeignCursorPositionReport() noexcept
+{
+    _pushCursorPositionReport(false);
+}
+
+// _cursorPositionReports is a queue of bools that fits into an atomic: The low 6 bits hold the number
+// of entries and the other 58 bits hold the entries, oldest first. If it's full, the request isn't tracked.
+void InputStateMachineEngine::_pushCursorPositionReport(const bool ours) noexcept
+{
+    auto value = _cursorPositionReports.load(std::memory_order_relaxed);
+    for (;;)
+    {
+        const auto count = value & 63;
+        if (count >= 58)
+        {
+            return;
+        }
+
+        const auto next = (value + 1) | (uint64_t{ ours } << (count + 6));
+        if (_cursorPositionReports.compare_exchange_weak(value, next, std::memory_order_relaxed))
+        {
+            return;
+        }
+    }
+}
+
+// Returns 0 if we aren't expecting a response, 1 if the next one is for the application and 2 if it's for us.
+int InputStateMachineEngine::_popCursorPositionReport() noexcept
+{
+    auto value = _cursorPositionReports.load(std::memory_order_relaxed);
+    for (;;)
+    {
+        const auto count = value & 63;
+        if (count == 0)
+        {
+            return 0;
+        }
+
+        const auto ours = (value >> 6) & 1;
+        const auto next = ((value >> 7) << 6) | (count - 1);
+        if (_cursorPositionReports.compare_exchange_weak(value, next, std::memory_order_relaxed))
+        {
+            return ours ? 2 : 1;
+        }
+    }
 }
 
 void InputStateMachineEngine::WaitUntilDA1(DWORD timeout) noexcept
@@ -116,7 +165,7 @@ void InputStateMachineEngine::WaitUntilDA1(DWORD timeout) noexcept
 
     // VtIo first sends a DSR CPR and then a DA1 request.
     // If we encountered a DA1 response here, the DSR request is definitely done now.
-    _pendingCursorPositionReports.store(0, std::memory_order_relaxed);
+    _cursorPositionReports.store(0, std::memory_order_relaxed);
 }
 
 void InputStateMachineEngine::UnknownSequence() noexcept
@@ -404,10 +453,8 @@ bool InputStateMachineEngine::ActionCsiDispatch(const VTID id, const VTParameter
         // The F3 case is special - it shares a code with the DeviceStatusResponse.
         // If we're looking for that response, then do that, and break out.
         // Else, fall though to the _GetCursorKeysModifierState handler.
-        // Requests and responses both only happen under the console lock, so this doesn't race.
-        if (_pendingCursorPositionReports.load(std::memory_order_relaxed) > 0)
+        if (_popCursorPositionReport() == 2)
         {
-            _pendingCursorPositionReports.fetch_sub(1, std::memory_order_relaxed);
             _pDispatch->MoveCursor(parameters.at(0), parameters.at(1));
             return true;
         }

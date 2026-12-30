@@ -682,14 +682,6 @@ constexpr T saturate(auto val)
     ex.wAttributes = a->Attributes;
     ex.wPopupAttributes = a->PopupAttributes;
 
-    // If a terminal shows this screen, then its size isn't ours to change.
-    // Applications use this function for colors, so we don't bother the terminal with it either.
-    if (pObj->AskTerminalToResize({}))
-    {
-        ex.dwSize = til::unwrap_coord_size(pObj->GetBufferSize().Dimensions());
-        ex.srWindow = til::unwrap_exclusive_small_rect(pObj->GetViewport().ToExclusive());
-    }
-
     return m->_pApiRoutines->SetConsoleScreenBufferInfoExImpl(*pObj, ex);
 }
 
@@ -707,13 +699,6 @@ constexpr T saturate(auto val)
 
     SCREEN_INFORMATION* pObj;
     RETURN_IF_FAILED(pObjectHandle->GetScreenBuffer(GENERIC_WRITE, &pObj));
-
-    // If a terminal shows this screen, then the buffer is always as large as its window.
-    // We report success, because applications tend to give up otherwise. They can tell by the size they get back.
-    if (a->Size.X > 0 && a->Size.Y > 0 && pObj->AskTerminalToResize({}))
-    {
-        return S_OK;
-    }
 
     return m->_pApiRoutines->SetConsoleScreenBufferSizeImpl(*pObj, til::wrap_coord_size(a->Size));
 }
@@ -837,20 +822,7 @@ constexpr T saturate(auto val)
     SCREEN_INFORMATION* pObj;
     RETURN_IF_FAILED(pObjectHandle->GetScreenBuffer(GENERIC_WRITE, &pObj));
 
-    // If a terminal shows this screen, then all we can do is ask it to resize its window.
-    const auto window = til::wrap_small_rect(a->Window);
-    til::size size{ window.right - window.left + 1, window.bottom - window.top + 1 };
-    if (!a->Absolute)
-    {
-        const auto current = pObj->GetViewport().Dimensions();
-        size = { current.width + window.right - window.left, current.height + window.bottom - window.top };
-    }
-    if (size.width > 0 && size.height > 0 && pObj->AskTerminalToResize(size))
-    {
-        return S_OK;
-    }
-
-    return m->_pApiRoutines->SetConsoleWindowInfoImpl(*pObj, a->Absolute, window);
+    return m->_pApiRoutines->SetConsoleWindowInfoImpl(*pObj, a->Absolute, til::wrap_small_rect(a->Window));
 }
 
 [[nodiscard]] HRESULT ApiDispatchers::ServerReadConsoleOutputString(_Inout_ CONSOLE_API_MSG* const m,

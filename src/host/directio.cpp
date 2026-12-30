@@ -545,11 +545,46 @@ CATCH_RETURN();
 
         auto& gci = ServiceLocator::LocateGlobals().getConsoleInformation();
         auto writer = gci.GetVtWriterForBuffer(&context);
+        // If a terminal shows this screen, then what's on it is the terminal's, and all we have is a copy. After a resize
+        // that copy may not line up with it anymore, and it lacks whatever rows the terminal brought back from its
+        // scrollback that we never saw. An application that reads the screen and later puts it back would overwrite
+        // the real thing with our copy of it. So we only ever send what actually changes.
+        const auto onlyChanges = writer && gci.GetVtIo()->GetPrimaryScreen() != nullptr;
+        std::vector<til::CoordType> changedRows;
 
         for (til::CoordType y = clippedRectangle.Top(); y <= clippedRectangle.BottomInclusive(); y++)
         {
             const auto charInfos = buffer.subspan(totalOffset, width);
             const til::point target{ clippedRectangle.Left(), y };
+            totalOffset += bufferStride;
+
+            if (onlyChanges)
+            {
+                auto it = storageBuffer.GetCellDataAt(target);
+                auto same = true;
+
+                for (const auto& ci : charInfos)
+                {
+                    const auto current = gci.AsCharInfo(*it);
+                    ++it;
+
+                    if (current.Char.UnicodeChar != ci.Char.UnicodeChar || current.Attributes != ci.Attributes)
+                    {
+                        same = false;
+                        break;
+                    }
+                }
+
+                if (!same)
+                {
+                    // We leave the wrap flag alone: If the row continued on the next one, then it still does.
+                    storageBuffer.Write(OutputCellIterator(charInfos), target, std::nullopt);
+                    writer.WriteInfos(target, charInfos, true);
+                    changedRows.push_back(y);
+                }
+
+                continue;
+            }
 
             // Make the iterator and write to the target position.
             storageBuffer.Write(OutputCellIterator(charInfos), target);
@@ -558,12 +593,18 @@ CATCH_RETURN();
             {
                 writer.WriteInfos(target, charInfos);
             }
+        }
 
-            totalOffset += bufferStride;
+        if (onlyChanges)
+        {
+            writer.WriteSoftWraps(storageBuffer, changedRows);
         }
 
         // If we've overwritten image content, it needs to be erased.
-        ImageSlice::EraseBlock(storageBuffer.GetTextBuffer(), clippedRectangle.ToExclusive());
+        if (!onlyChanges || !changedRows.empty())
+        {
+            ImageSlice::EraseBlock(storageBuffer.GetTextBuffer(), clippedRectangle.ToExclusive());
+        }
 
         // Since we've managed to write part of the request, return the clamped part that we actually used.
         writtenRectangle = clippedRectangle;

@@ -448,7 +448,7 @@ void SetActiveScreenBuffer(SCREEN_INFORMATION& screenInfo)
     auto& gci = ServiceLocator::LocateGlobals().getConsoleInformation();
 
     if (const auto primary = gci.GetVtIo()->GetPrimaryScreen();
-        primary && gci.pCurrentScreenBuffer == primary && &screenInfo.GetMainBuffer() != primary)
+        primary && gci.pCurrentScreenBuffer && &gci.pCurrentScreenBuffer->GetMainBuffer() == primary && &screenInfo.GetMainBuffer() != primary)
     {
         primary->RememberBeforeHiding();
     }

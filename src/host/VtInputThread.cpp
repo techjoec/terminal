@@ -194,6 +194,12 @@ void VtInputThread::CaptureNextCursorPositionReport() const noexcept
     engine.CaptureNextCursorPositionReport();
 }
 
+void VtInputThread::ExpectForeignCursorPositionReport() const noexcept
+{
+    auto& engine = static_cast<InputStateMachineEngine&>(_pInputStateMachine->Engine());
+    engine.ExpectForeignCursorPositionReport();
+}
+
 void VtInputThread::WaitUntilDA1(DWORD timeout) const noexcept
 {
     auto& engine = static_cast<InputStateMachineEngine&>(_pInputStateMachine->Engine());

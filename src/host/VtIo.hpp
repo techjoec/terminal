@@ -56,7 +56,8 @@ namespace Microsoft::Console::VirtualTerminal
             void WriteWindowVisibility(bool visible) const;
             void WriteWindowTitle(std::wstring_view title) const;
             void WriteAttributes(const TextAttribute& attributes) const;
-            void WriteInfos(til::point target, std::span<const CHAR_INFO> infos) const;
+            void WriteInfos(til::point target, std::span<const CHAR_INFO> infos, bool eraseTrailingBlanks = false) const;
+            void WriteSoftWraps(SCREEN_INFORMATION& screenInfo, std::span<const til::CoordType> rows) const;
             void WriteScreenInfo(SCREEN_INFORMATION& newContext, til::size oldSize) const;
 
         private:
@@ -86,6 +87,8 @@ namespace Microsoft::Console::VirtualTerminal
         void ForgetScreen(const SCREEN_INFORMATION* screen) noexcept;
         std::optional<CursorRequest> PopCursorRequest();
         bool HasCursorRequests() const noexcept;
+        void SetTerminalOnAlt(bool onAlt) noexcept;
+        void ExpectCursorPositionReportForApplication() const noexcept;
 
     private:
         enum class State : uint8_t
@@ -125,7 +128,9 @@ namespace Microsoft::Console::VirtualTerminal
         bool _writerTainted = false;
 
         SCREEN_INFORMATION* _primaryScreen = nullptr;
-        bool _secondaryScreenShown = false;
+        // Whether the terminal is on its alternate screen right now, and whether the primary screen isn't the one that's shown.
+        bool _terminalOnAlt = false;
+        bool _primaryHidden = false;
         std::deque<CursorRequest> _cursorRequests;
 
         State _state = State::Uninitialized;

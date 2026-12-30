@@ -160,6 +160,7 @@ namespace Microsoft::Console::VirtualTerminal
         InputStateMachineEngine(std::unique_ptr<IInteractDispatch> pDispatch);
 
         void CaptureNextCursorPositionReport() noexcept;
+        void ExpectForeignCursorPositionReport() noexcept;
         void WaitUntilDA1(DWORD timeout) noexcept;
 
         void UnknownSequence() noexcept override;
@@ -189,7 +190,11 @@ namespace Microsoft::Console::VirtualTerminal
     private:
         const std::unique_ptr<IInteractDispatch> _pDispatch;
         std::atomic<bool> _receivedDA1{ false };
-        std::atomic<int> _pendingCursorPositionReports{ 0 };
+        // A tiny queue with one entry per DSR CPR that's on its way to the terminal. See _pushCursorPositionReport().
+        std::atomic<uint64_t> _cursorPositionReports{ 0 };
+
+        void _pushCursorPositionReport(bool ours) noexcept;
+        int _popCursorPositionReport() noexcept;
         bool _encounteredWin32InputModeSequence = false;
         DWORD _mouseButtonState = 0;
         std::chrono::milliseconds _doubleClickTime;

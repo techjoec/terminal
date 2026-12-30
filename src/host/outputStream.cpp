@@ -54,6 +54,12 @@ void ConhostInternalGetSet::ReturnResponse(const std::wstring_view response)
     // ConPTY should not respond to requests. That's the job of the terminal.
     if (gci.IsInVtIoMode())
     {
+        // If this is a cursor position report, then the terminal's response is one that we could
+        // mistake for a response to one of our own requests. See VtIo::Writer::WriteDSRCPR().
+        if (response.size() > 2 && response.back() == L'R' && response.find(L'?') == std::wstring_view::npos)
+        {
+            gci.GetVtIo()->ExpectCursorPositionReportForApplication();
+        }
         return;
     }
 
@@ -397,13 +403,12 @@ bool ConhostInternalGetSet::ResizeFromTerminal(const til::CoordType sColumns, co
     auto& gci = ServiceLocator::LocateGlobals().getConsoleInformation();
     auto& screenInfo = _io.GetActiveOutputBuffer();
 
-    if (const auto primary = gci.GetVtIo()->GetPrimaryScreen(); primary && primary != &screenInfo)
+    if (const auto primary = gci.GetVtIo()->GetPrimaryScreen())
     {
-        primary->NotifyResizedWhileHidden();
-    }
-
-    if (gci.IsInVtIoMode() && gci.GetVtIo()->GetPrimaryScreen() && &screenInfo == &screenInfo.GetMainBuffer())
-    {
+        if (primary != &screenInfo)
+        {
+            primary->NotifyResizedWhileHidden();
+        }
         screenInfo.ResizeFromTerminal({ sColumns, sRows });
         screenInfo.RequestConptyResizeSync();
         return true;

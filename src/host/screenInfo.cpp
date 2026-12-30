@@ -1582,6 +1582,11 @@ bool SCREEN_INFORMATION::_askTerminalForCursor()
         request.column = position.x;
         request.row = _textBuffer->GetScrolledOffCount() + position.y;
         _conptyResizeCountAsked = _conptyResizeCount;
+
+        // Have the terminal state its size first. We treat its response like any other resize, which makes sure that
+        // the cursor position that follows was measured in a window of the size that we have by then. The notice
+        // we got about the resize doesn't: It came by another route, and the terminal may be several resizes ahead.
+        writer.WriteUTF8("\x1b[18t");
     }
 
     const auto ok = writer.WriteDSRCPR(request);
@@ -1610,6 +1615,21 @@ void SCREEN_INFORMATION::ResizeFromTerminal(const til::size size)
         SetViewport(Viewport::FromDimensions({}, size), true);
     }
 
+    auto& cursor = _textBuffer->GetCursor();
+    auto position = cursor.GetPosition();
+    GetBufferSize().Clamp(position);
+    if (position != cursor.GetPosition())
+    {
+        cursor.SetPosition(position);
+    }
+
+    // The main buffer follows once the application returns to it.
+    if (_psiMainBuffer)
+    {
+        _psiMainBuffer->_fAltWindowChanged = false;
+        _psiMainBuffer->_deferredPtyResize = size;
+    }
+
     auto& gci = ServiceLocator::LocateGlobals().getConsoleInformation();
     if (gci.HasPendingCookedRead() && !IsConptyResizePending())
     {
@@ -1617,38 +1637,38 @@ void SCREEN_INFORMATION::ResizeFromTerminal(const til::size size)
     }
 }
 
-// Applications can't resize this screen if it's shown by a terminal, but the terminal may do so on their behalf.
-// Returns false if there's no terminal involved, in which case the caller needs to do the resize.
-bool SCREEN_INFORMATION::AskTerminalToResize(const til::size size)
+// True if a terminal shows this screen. If so, it's the terminal that decides how large it is.
+// A screen that isn't shown is of no concern to it, and can have any size until it is.
+bool SCREEN_INFORMATION::IsShownByTerminal() const
 {
     auto& gci = ServiceLocator::LocateGlobals().getConsoleInformation();
-    if (!gci.IsInVtIoMode())
+    return gci.GetVtIo()->GetPrimaryScreen() && gci.HasActiveOutputBuffer() && &gci.GetActiveOutputBuffer() == &GetActiveBuffer();
+}
+
+// Applications can't resize a screen that's shown by a terminal, but the terminal may do so on their behalf.
+// If it does, we'll hear about it the same way as about any other resize. The console lock must be held.
+void SCREEN_INFORMATION::AskTerminalToResize(const til::size size)
+{
+    if (size.width <= 0 || size.height <= 0 || size == GetActiveBuffer().GetViewport().Dimensions())
     {
-        return false;
+        return;
     }
 
-    gci.LockConsole();
-    const auto unlock = wil::scope_exit([&] { gci.UnlockConsole(); });
-
-    if (!gci.GetVtIo()->GetPrimaryScreen())
-    {
-        return false;
-    }
-
-    // If it isn't on the screen, its size is of no concern to the terminal.
-    auto writer = gci.GetVtWriterForBuffer(&GetMainBuffer());
-    if (!writer)
-    {
-        return false;
-    }
-
-    if (size.width > 0 && size.height > 0 && size != GetActiveBuffer().GetViewport().Dimensions())
+    auto& gci = ServiceLocator::LocateGlobals().getConsoleInformation();
+    if (auto writer = gci.GetVtWriter())
     {
         writer.WriteUTF8(fmt::format(FMT_COMPILE("\x1b[8;{};{}t"), size.height, size.width));
+        writer.Submit();
     }
+}
 
-    writer.Submit();
-    return true;
+// Call this after painting the entire screen onto the terminal. There's nothing left to find out then.
+void SCREEN_INFORMATION::MarkConptyInSync() noexcept
+{
+    _conptyRowsMayBeShifted.store(false, std::memory_order_relaxed);
+    _conptyResizeCount++;
+    _resizedWhileHidden = false;
+    ResetConptyCursorPositionMayBeWrong();
 }
 
 bool SCREEN_INFORMATION::IsConptyResizePending() const noexcept
@@ -1704,6 +1724,15 @@ void SCREEN_INFORMATION::ApplyConptyResize(const uint32_t resizeCount, const int
     auto& cursor = _textBuffer->GetCursor();
     const auto position = cursor.GetPosition();
     const auto size = _textBuffer->GetSize().Dimensions();
+
+    // A position outside of our screen was measured in a window of another size.
+    // The resize that explains it is on its way, and we'll ask again once it's here.
+    if (reported.x < 0 || reported.y < 0 || reported.x >= size.width || reported.y >= size.height)
+    {
+        ResetConptyCursorPositionMayBeWrong();
+        return;
+    }
+
     const auto cooked = gci.HasPendingCookedRead() && gci.CookedReadData().GetScreenBuffer() == this ? &gci.CookedReadData() : nullptr;
     // EraseBeforeResize() moves our cursor to the start of the input line. The terminal's is still wherever the user left it.
     const auto redraw = cooked && cooked->IsRedrawPending();
@@ -1774,13 +1803,20 @@ void SCREEN_INFORMATION::NotifyResizedWhileHidden() noexcept
 
 void SCREEN_INFORMATION::RememberBeforeHiding() noexcept
 {
+    _hiddenTainted = false;
     _hiddenMutationId = _textBuffer->GetLastMutationId();
     _hiddenCursorPosition = _textBuffer->GetCursor().GetPosition();
 }
 
+// Call this if the terminal's main screen may not be what it was when this screen got hidden.
+void SCREEN_INFORMATION::TaintWhileHidden() noexcept
+{
+    _hiddenTainted = true;
+}
+
 bool SCREEN_INFORMATION::IsUnchangedSinceHidden() const noexcept
 {
-    return _hiddenMutationId == _textBuffer->GetLastMutationId() && _hiddenCursorPosition == _textBuffer->GetCursor().GetPosition();
+    return !_hiddenTainted && _hiddenMutationId == _textBuffer->GetLastMutationId() && _hiddenCursorPosition == _textBuffer->GetCursor().GetPosition();
 }
 
 // Routine Description:
@@ -2203,6 +2239,17 @@ void SCREEN_INFORMATION::_handleDeferredResize(SCREEN_INFORMATION& siMain)
 
         // Tell the VT MouseInput handler that we're in the Alt buffer now
         gci.GetActiveInputBuffer()->GetTerminalInput().UseAlternateScreenBuffer();
+
+        // The terminal receives the same sequence and switches to its alternate screen. If this isn't the primary
+        // screen, then it already was there, and we can't rely on what it kept of its main screen's state anymore.
+        if (const auto primary = gci.GetVtIo()->GetPrimaryScreen())
+        {
+            gci.GetVtIo()->SetTerminalOnAlt(true);
+            if (primary != &siMain)
+            {
+                primary->TaintWhileHidden();
+            }
+        }
     }
     return Status;
 }
@@ -2242,6 +2289,17 @@ void SCREEN_INFORMATION::UseMainScreenBuffer()
 
         // Tell the VT MouseInput handler that we're in the main buffer now
         gci.GetActiveInputBuffer()->GetTerminalInput().UseMainScreenBuffer();
+
+        // The terminal receives the same sequence and returns to its main screen. If this isn't the primary screen,
+        // then that's not where it belongs, and whatever it writes there will have to be painted over later.
+        if (const auto primary = gci.GetVtIo()->GetPrimaryScreen())
+        {
+            gci.GetVtIo()->SetTerminalOnAlt(false);
+            if (primary != psiMain)
+            {
+                primary->TaintWhileHidden();
+            }
+        }
     }
 }
 

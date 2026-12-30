@@ -547,6 +547,13 @@ void ApiRoutines::GetLargestConsoleWindowSizeImpl(const SCREEN_INFORMATION& cont
 
         auto& screenInfo = context.GetActiveBuffer();
 
+        // If a terminal shows this screen, then its buffer is always exactly as large as the terminal's window. We report
+        // success, because applications tend to give up otherwise. They can tell by the size that they get back.
+        if (context.IsShownByTerminal())
+        {
+            return S_OK;
+        }
+
         // microsoft/terminal#3907 - We shouldn't resize the buffer to be
         // smaller than the viewport. This was previously erroneously checked
         // when the host was not in conpty mode.
@@ -622,7 +629,10 @@ void ApiRoutines::GetLargestConsoleWindowSizeImpl(const SCREEN_INFORMATION& cont
 
         const auto coordScreenBufferSize = context.GetBufferSize().Dimensions();
         const auto requestedBufferSize = til::wrap_coord_size(data.dwSize);
-        if (requestedBufferSize != coordScreenBufferSize)
+        // If a terminal shows this screen, then its size is not ours to change. Applications
+        // mostly call this function for the colors, so we don't bother the terminal with it either.
+        const auto sizedByTerminal = context.IsShownByTerminal();
+        if (!sizedByTerminal && requestedBufferSize != coordScreenBufferSize)
         {
             LOG_IF_FAILED(context.ResizeScreenBuffer(requestedBufferSize, TRUE));
         }
@@ -659,6 +669,10 @@ void ApiRoutines::GetLargestConsoleWindowSizeImpl(const SCREEN_INFORMATION& cont
         const auto requestedViewport = Viewport::FromExclusive(til::wrap_exclusive_small_rect(data.srWindow));
 
         auto NewSize = requestedViewport.Dimensions();
+        if (sizedByTerminal)
+        {
+            NewSize = context.GetViewport().Dimensions();
+        }
         // If we have a window, clamp the requested viewport to the max window size
         if (!ServiceLocator::LocateGlobals().IsHeadless())
         {
@@ -865,6 +879,14 @@ void ApiRoutines::GetLargestConsoleWindowSizeImpl(const SCREEN_INFORMATION& cont
         }
 
         RETURN_HR_IF(E_INVALIDARG, (Window.right < Window.left || Window.bottom < Window.top));
+
+        // If a terminal shows this screen, then all we can do is to ask it to resize its window.
+        // Should it do so, we'll hear about it the same way as about any other resize.
+        if (context.IsShownByTerminal())
+        {
+            context.AskTerminalToResize(Viewport::FromInclusive(Window).Dimensions());
+            return S_OK;
+        }
 
         til::size NewWindowSize;
         NewWindowSize.width = CalcWindowSizeX(Window);

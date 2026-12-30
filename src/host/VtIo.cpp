@@ -277,6 +277,21 @@ void VtIo::SetPrimaryScreen(SCREEN_INFORMATION* screen) noexcept
     _primaryScreen = screen;
 }
 
+void VtIo::SetTerminalOnAlt(const bool onAlt) noexcept
+{
+    _terminalOnAlt = onAlt;
+}
+
+// The application asked the terminal for the cursor position. The response is for the application,
+// and must not be mistaken for a response to one of our own requests. See WriteDSRCPR().
+void VtIo::ExpectCursorPositionReportForApplication() const noexcept
+{
+    if (_pVtInputThread)
+    {
+        _pVtInputThread->ExpectForeignCursorPositionReport();
+    }
+}
+
 SCREEN_INFORMATION* VtIo::GetPrimaryScreen() const noexcept
 {
     return _primaryScreen;
@@ -820,12 +835,22 @@ void VtIo::Writer::WriteAttributes(const TextAttribute& attributes) const
     FormatAttributes(_io->_back, attributes);
 }
 
-void VtIo::Writer::WriteInfos(til::point target, std::span<const CHAR_INFO> infos) const
+void VtIo::Writer::WriteInfos(til::point target, std::span<const CHAR_INFO> infos, bool eraseTrailingBlanks) const
 {
     const auto beg = infos.begin();
-    const auto end = infos.end();
+    auto end = infos.end();
     const auto last = end - 1;
     WORD attributes = 0xffff;
+
+    // Blank cells at the end get erased instead of filled with spaces. It looks the same, but a terminal can tell
+    // them apart: Spaces are text to it, and it would wrap them onto another row when its window gets narrower.
+    if (eraseTrailingBlanks)
+    {
+        while (end != beg && (end - 1)->Char.UnicodeChar == L' ' && TextAttribute{ (end - 1)->Attributes } == TextAttribute{})
+        {
+            --end;
+        }
+    }
 
     WriteCUP(target);
 
@@ -883,6 +908,96 @@ void VtIo::Writer::WriteInfos(til::point target, std::span<const CHAR_INFO> info
             WriteUCS2(SanitizeUCS2(ch));
         } while (--repeat);
     }
+
+    if (const auto blanks = infos.end() - end; blanks > 0)
+    {
+        WriteAttributes(TextAttribute{});
+        fmt::format_to(std::back_inserter(_io->_back), FMT_COMPILE("\x1b[{}X"), blanks);
+    }
+}
+
+// A terminal only knows that a row continues on the next one if the text was printed across that boundary in one go.
+// WriteInfos() positions the cursor for each row, so afterwards the terminal has two unrelated lines where we have one,
+// and the next time it gets resized it will wrap them differently than we do. This function restores what was lost:
+// For each of the given rows that ends in a soft wrap, it prints its last glyph and the first one of the next row again.
+void VtIo::Writer::WriteSoftWraps(SCREEN_INFORMATION& screenInfo, std::span<const til::CoordType> rows) const
+{
+    if (rows.empty() || WI_IsFlagClear(screenInfo.OutputMode, ENABLE_WRAP_AT_EOL_OUTPUT))
+    {
+        return;
+    }
+
+    const auto& textBuffer = screenInfo.GetTextBuffer();
+    const auto size = textBuffer.GetSize().Dimensions();
+    const auto writeGlyph = [&](const OutputCellView& cell) {
+        WriteAttributes(cell.TextAttr());
+        WriteUTF16StripControlChars(cell.Chars());
+    };
+
+    auto next = rows.begin();
+    // Printing on a row makes the terminal forget that it continues on the one after it. Since we print the first
+    // glyph of the next row, that row needs the same treatment, and so on until the end of the line.
+    auto carried = false;
+
+    // The last row is exempt, as wrapping there would scroll the terminal.
+    for (auto y = rows.front(); y < size.height - 1; ++y)
+    {
+        while (next != rows.end() && *next < y)
+        {
+            ++next;
+        }
+        const auto listed = next != rows.end() && *next == y;
+        if (!listed && !carried)
+        {
+            if (next == rows.end())
+            {
+                break;
+            }
+            continue;
+        }
+        carried = false;
+
+        const auto& row = textBuffer.GetRowByOffset(y);
+        if (!row.WasWrapForced())
+        {
+            continue;
+        }
+
+        const auto first = *textBuffer.GetCellDataAt({ 0, y + 1 });
+        if (first.DbcsAttr() == DbcsAttribute::Trailing)
+        {
+            continue;
+        }
+
+        auto x = size.width - 1;
+        if (row.WasDoubleBytePadded())
+        {
+            // The last column is empty because a wide glyph didn't fit. Printing it there makes it wrap again.
+            if (first.DbcsAttr() != DbcsAttribute::Leading)
+            {
+                continue;
+            }
+            WriteCUP({ x, y });
+        }
+        else
+        {
+            auto last = *textBuffer.GetCellDataAt({ x, y });
+            if (last.DbcsAttr() == DbcsAttribute::Leading)
+            {
+                continue;
+            }
+            if (last.DbcsAttr() == DbcsAttribute::Trailing)
+            {
+                x--;
+                last = *textBuffer.GetCellDataAt({ x, y });
+            }
+            WriteCUP({ x, y });
+            writeGlyph(last);
+        }
+
+        writeGlyph(first);
+        carried = true;
+    }
 }
 
 void VtIo::Writer::WriteScreenInfo(SCREEN_INFORMATION& newContext, til::size oldSize) const
@@ -893,54 +1008,16 @@ void VtIo::Writer::WriteScreenInfo(SCREEN_INFORMATION& newContext, til::size old
     auto& alt = newContext.GetActiveBuffer();
     const auto hasAltBuffer = &alt != &main;
 
-    if (const auto primary = _io->_primaryScreen; primary && !hasAltBuffer)
-    {
-        const auto wasSecondary = std::exchange(_io->_secondaryScreenShown, &main != primary);
-
-        if (&main == primary)
-        {
-            // It's already on the screen. The terminal has everything we could send.
-            if (!wasSecondary)
-            {
-                return;
-            }
-
-            // The terminal kept its main screen, including its scrollback, and it knows better
-            // than us what that looks like by now. Repainting it could only do damage.
-            if (main.IsUnchangedSinceHidden())
-            {
-                WriteASB(false);
-                main.ResizeFromTerminal(oldSize);
-                WriteAttributes(main.GetAttributes());
-                WriteDECTCEM(main.GetTextBuffer().GetCursor().IsVisible());
-                WriteDECAWM(WI_IsFlagSet(main.OutputMode, ENABLE_WRAP_AT_EOL_OUTPUT));
-                return;
-            }
-        }
-    }
-
-    // TODO GH#5094: This could use xterm's XTWINOPS "\e[8;<height>;<width>t" escape sequence here.
-    if (oldSize != main.GetBufferSize().Dimensions())
-    {
-        THROW_IF_NTSTATUS_FAILED(main.ResizeTraditional(oldSize));
-        main.SetViewportSize(&oldSize);
-    }
-    if (hasAltBuffer && oldSize != alt.GetBufferSize().Dimensions())
-    {
-        THROW_IF_NTSTATUS_FAILED(alt.ResizeTraditional(oldSize));
-        alt.SetViewportSize(&oldSize);
-    }
-
     const auto request = Viewport::FromDimensions({}, oldSize);
     Viewport read;
     til::small_vector<CHAR_INFO, 1024> infos;
-    infos.resize(area, CHAR_INFO{ L' ', FOREGROUND_BLUE | FOREGROUND_GREEN | FOREGROUND_RED });
 
-    const auto dumpScreenInfo = [&](SCREEN_INFORMATION& screenInfo) {
+    const auto dumpScreenInfo = [&](SCREEN_INFORMATION& screenInfo, const bool eraseTrailingBlanks) {
+        infos.resize(area, CHAR_INFO{ L' ', FOREGROUND_BLUE | FOREGROUND_GREEN | FOREGROUND_RED });
         THROW_IF_FAILED(ReadConsoleOutputWImplHelper(screenInfo, infos, request, read));
         for (til::CoordType i = 0; i < oldSize.height; i++)
         {
-            WriteInfos({ 0, i }, { infos.begin() + i * oldSize.width, static_cast<size_t>(oldSize.width) });
+            WriteInfos({ 0, i }, { infos.begin() + i * oldSize.width, static_cast<size_t>(oldSize.width) }, eraseTrailingBlanks);
         }
 
         WriteCUP(screenInfo.GetTextBuffer().GetCursor().GetPosition());
@@ -948,13 +1025,82 @@ void VtIo::Writer::WriteScreenInfo(SCREEN_INFORMATION& newContext, til::size old
         WriteDECTCEM(screenInfo.GetTextBuffer().GetCursor().IsVisible());
         WriteDECAWM(WI_IsFlagSet(screenInfo.OutputMode, ENABLE_WRAP_AT_EOL_OUTPUT));
     };
+    // TODO GH#5094: This could use xterm's XTWINOPS "\e[8;<height>;<width>t" escape sequence here.
+    const auto fit = [&](SCREEN_INFORMATION& screenInfo) {
+        if (oldSize != screenInfo.GetBufferSize().Dimensions())
+        {
+            THROW_IF_NTSTATUS_FAILED(screenInfo.ResizeTraditional(oldSize));
+            screenInfo.SetViewportSize(&oldSize);
+        }
+    };
 
-    WriteASB(_io->_secondaryScreenShown);
-    dumpScreenInfo(main);
+    if (const auto primary = _io->_primaryScreen)
+    {
+        // A terminal has two screens: The main one, which has the scrollback, and the alternate one. The main one belongs
+        // to the primary screen buffer, because that's where the shell lives. Everything else gets shown on the alternate
+        // screen. That way the terminal keeps the primary screen for us while it's hidden, and there's no need to paint it
+        // again afterwards. We shouldn't either: The terminal may have been resized in the meantime, and then only the
+        // terminal knows which rows it has moved into or out of its scrollback.
+        const auto wasHidden = std::exchange(_io->_primaryHidden, &main != primary);
+        auto onAlt = _io->_terminalOnAlt;
+        const auto show = [&](const bool alternate) {
+            if (onAlt != alternate)
+            {
+                WriteASB(alternate);
+                onAlt = alternate;
+            }
+        };
+
+        if (&main != primary)
+        {
+            show(true);
+            fit(alt);
+            dumpScreenInfo(alt, true);
+        }
+        else if (wasHidden)
+        {
+            const auto unchanged = main.IsUnchangedSinceHidden();
+            if (!unchanged)
+            {
+                // Something wrote to it while the terminal couldn't show it. All we can do is to paint it again.
+                show(false);
+                main.ResizeFromTerminal(oldSize);
+                main.MarkConptyInSync();
+                dumpScreenInfo(main, true);
+            }
+            if (hasAltBuffer)
+            {
+                show(true);
+                fit(alt);
+                dumpScreenInfo(alt, true);
+            }
+            else if (unchanged)
+            {
+                show(false);
+                main.ResizeFromTerminal(oldSize);
+                WriteAttributes(main.GetAttributes());
+                WriteDECTCEM(main.GetTextBuffer().GetCursor().IsVisible());
+                WriteDECAWM(WI_IsFlagSet(main.OutputMode, ENABLE_WRAP_AT_EOL_OUTPUT));
+            }
+        }
+        // Otherwise it has been on the terminal's main screen all along, and there's nothing to do.
+
+        _io->_terminalOnAlt = onAlt;
+        return;
+    }
+
+    fit(main);
+    if (hasAltBuffer)
+    {
+        fit(alt);
+    }
+
+    WriteASB(false);
+    dumpScreenInfo(main, false);
 
     if (hasAltBuffer)
     {
         WriteASB(true);
-        dumpScreenInfo(alt);
+        dumpScreenInfo(alt, false);
     }
 }

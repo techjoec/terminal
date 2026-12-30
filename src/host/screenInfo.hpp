@@ -171,6 +171,7 @@ public:
     bool IsShownByTerminal() const;
     void AskTerminalToResize(til::size size);
     void MarkConptyInSync() noexcept;
+    void MarkConptyOutOfSync() noexcept;
     void TaintWhileHidden() noexcept;
     void RequestConptyResizeSync() noexcept;
     void ApplyConptyResize(uint32_t resizeCount, int64_t row, til::CoordType column, til::point reported);

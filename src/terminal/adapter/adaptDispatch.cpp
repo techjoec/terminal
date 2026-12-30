@@ -1720,8 +1720,14 @@ void AdaptDispatch::_SetColumnMode(const bool enable)
         const auto page = _pages.VisiblePage();
         const auto pageHeight = page.Height();
         const auto pageWidth = (enable ? DispatchTypes::s_sDECCOLMSetColumns : DispatchTypes::s_sDECCOLMResetColumns);
-        _api.ResizeWindow(pageWidth, pageHeight);
+        const auto resized = _api.ResizeWindow(pageWidth, pageHeight);
         _modes.set(Mode::Column, enable);
+        // Under ConPTY it's up to the terminal whether it switches, and whether it clears its screen when it does.
+        // Most don't. Clearing our copy of it regardless would leave us with a screen that the terminal doesn't have.
+        if (!resized && _api.IsConPTY())
+        {
+            return;
+        }
         _modes.reset(Mode::Origin, Mode::AllowDECSLRM);
         CursorPosition(1, 1);
         EraseInDisplay(DispatchTypes::EraseType::All);

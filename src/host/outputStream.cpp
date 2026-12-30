@@ -383,9 +383,11 @@ bool ConhostInternalGetSet::ResizeWindow(const til::CoordType sColumns, const ti
     // Under ConPTY the window belongs to the terminal, and it'll receive this very request with the
     // rest of the text. If it agrees to it, we'll be told about the new size like for any other resize.
     // If it doesn't, nothing happened. Resizing ahead of time would put us out of sync with it.
+    // We return false, because we can't tell which it's going to be, and ask the terminal afterwards.
     if (gci.IsInVtIoMode() && gci.GetVtIo()->GetPrimaryScreen())
     {
-        return true;
+        _io.GetActiveOutputBuffer().MarkConptyOutOfSync();
+        return false;
     }
 
     return _resizeWindow(sColumns, sRows);

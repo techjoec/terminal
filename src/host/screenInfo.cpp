@@ -1802,6 +1802,18 @@ void SCREEN_INFORMATION::NotifyResizedWhileHidden() noexcept
     _resizedWhileHidden = true;
 }
 
+// Call this after the application asked the terminal to do something that we can't predict the outcome of,
+// like resizing its window. The next sync then finds out what size it has and where it put our text.
+void SCREEN_INFORMATION::MarkConptyOutOfSync() noexcept
+{
+    if (_isConptyPrimary())
+    {
+        _conptyRowsMayBeShifted.store(true, std::memory_order_relaxed);
+        _conptyResizeCount++;
+        SetConptyCursorPositionMayBeWrong();
+    }
+}
+
 void SCREEN_INFORMATION::RememberBeforeHiding() noexcept
 {
     _hiddenTainted = false;

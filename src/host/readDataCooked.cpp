@@ -271,6 +271,17 @@ bool COOKED_READ_DATA::Read(const bool isUnicode, size_t& numBytes, ULONG& contr
 {
     controlKeyState = 0;
 
+    // After a resize we may have to wait until we know where the terminal moved our input line to.
+    // Until then we leave any new input in the queue. We'll be woken up again.
+    if (_redrawPending)
+    {
+        if (_screenInfo.IsConptyResizePending() && GetTickCount64() < _redrawDeadline)
+        {
+            return false;
+        }
+        RedrawAfterResize();
+    }
+
     _readCharInputLoop();
 
     // NOTE: Don't call _flushBuffer in a wil::scope_exit/defer.
@@ -304,6 +315,7 @@ void COOKED_READ_DATA::EraseBeforeResize()
     }
 
     _redrawPending = true;
+    _redrawDeadline = GetTickCount64() + 500;
 
     // Position the cursor the start of the prompt before reflow.
     // Then, after reflow, we'll be able to ask the buffer where it went (the new origin).
@@ -345,6 +357,52 @@ void COOKED_READ_DATA::RedrawAfterResize()
     _clearPending = true;
 
     _redisplay();
+}
+
+bool COOKED_READ_DATA::IsRedrawPending() const noexcept
+{
+    return _redrawPending;
+}
+
+// While a redraw is pending our cursor is at the start of the input line, but the terminal's cursor is not.
+// This returns the number of rows between them, by laying out the text just like _redisplay() does.
+// A line that's exactly as wide as the window leaves the cursor in either the last column or on the next row.
+til::CoordType COOKED_READ_DATA::GetRowsFromOriginToCursor(const til::CoordType cursorColumn) const
+{
+    const auto width = _screenInfo.GetActiveBuffer().GetVtPageArea().Width();
+    const auto text = _slice(0, _bufferCursor);
+    auto column = _getViewportCursorPosition().x;
+    til::CoordType rows = 0;
+    std::wstring scratch;
+
+    for (size_t beg = 0; beg < text.size();)
+    {
+        if (column >= width)
+        {
+            column = 0;
+            rows++;
+        }
+
+        scratch.clear();
+        const auto res = _layoutLine(scratch, text, beg, column, width);
+        column = res.column;
+        beg = res.offset;
+    }
+
+    if (column >= width && cursorColumn == 0)
+    {
+        rows++;
+    }
+
+    return rows;
+}
+
+void COOKED_READ_DATA::ShiftOrigin(const til::CoordType delta) noexcept
+{
+    if (_originInViewport)
+    {
+        _originInViewport->y = std::max(0, _originInViewport->y + delta);
+    }
 }
 
 void COOKED_READ_DATA::SetInsertMode(bool insertMode) noexcept

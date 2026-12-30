@@ -222,6 +222,7 @@ bool VtIo::IsUsingVt() const
             const auto suspension = gci.SuspendLock();
             _pVtInputThread->WaitUntilDA1(1000);
         }
+        _cursorRequests.clear();
     }
 
     if (_pPtySignalInputThread)
@@ -269,6 +270,49 @@ void VtIo::Shutdown() noexcept
         writer.Submit();
     }
     CATCH_LOG();
+}
+
+void VtIo::SetPrimaryScreen(SCREEN_INFORMATION* screen) noexcept
+{
+    _primaryScreen = screen;
+}
+
+SCREEN_INFORMATION* VtIo::GetPrimaryScreen() const noexcept
+{
+    return _primaryScreen;
+}
+
+// Must be called before a screen gets deleted.
+void VtIo::ForgetScreen(const SCREEN_INFORMATION* screen) noexcept
+{
+    if (_primaryScreen == screen)
+    {
+        _primaryScreen = nullptr;
+    }
+    for (auto& request : _cursorRequests)
+    {
+        if (request.screen == screen)
+        {
+            request.screen = nullptr;
+        }
+    }
+}
+
+// Terminals respond in the order they were asked in.
+std::optional<VtIo::CursorRequest> VtIo::PopCursorRequest()
+{
+    if (_cursorRequests.empty())
+    {
+        return std::nullopt;
+    }
+    const auto request = _cursorRequests.front();
+    _cursorRequests.pop_front();
+    return request;
+}
+
+bool VtIo::HasCursorRequests() const noexcept
+{
+    return !_cursorRequests.empty();
 }
 
 void VtIo::SetDeviceAttributes(const til::enumset<DeviceAttribute, uint64_t> attributes) noexcept
@@ -744,7 +788,7 @@ void VtIo::Writer::WriteASB(bool enabled) const
 }
 
 // DSR CPR: Cursor Position Report
-bool VtIo::Writer::WriteDSRCPR() const
+bool VtIo::Writer::WriteDSRCPR(const CursorRequest& request) const
 {
     if (!_io->_pVtInputThread)
     {
@@ -753,6 +797,7 @@ bool VtIo::Writer::WriteDSRCPR() const
 
     _io->_back.append("\x1b[6n");
     _io->_pVtInputThread->CaptureNextCursorPositionReport();
+    _io->_cursorRequests.push_back(request);
     return true;
 }
 
@@ -848,6 +893,32 @@ void VtIo::Writer::WriteScreenInfo(SCREEN_INFORMATION& newContext, til::size old
     auto& alt = newContext.GetActiveBuffer();
     const auto hasAltBuffer = &alt != &main;
 
+    if (const auto primary = _io->_primaryScreen; primary && !hasAltBuffer)
+    {
+        const auto wasSecondary = std::exchange(_io->_secondaryScreenShown, &main != primary);
+
+        if (&main == primary)
+        {
+            // It's already on the screen. The terminal has everything we could send.
+            if (!wasSecondary)
+            {
+                return;
+            }
+
+            // The terminal kept its main screen, including its scrollback, and it knows better
+            // than us what that looks like by now. Repainting it could only do damage.
+            if (main.IsUnchangedSinceHidden())
+            {
+                WriteASB(false);
+                main.ResizeFromTerminal(oldSize);
+                WriteAttributes(main.GetAttributes());
+                WriteDECTCEM(main.GetTextBuffer().GetCursor().IsVisible());
+                WriteDECAWM(WI_IsFlagSet(main.OutputMode, ENABLE_WRAP_AT_EOL_OUTPUT));
+                return;
+            }
+        }
+    }
+
     // TODO GH#5094: This could use xterm's XTWINOPS "\e[8;<height>;<width>t" escape sequence here.
     if (oldSize != main.GetBufferSize().Dimensions())
     {
@@ -878,7 +949,7 @@ void VtIo::Writer::WriteScreenInfo(SCREEN_INFORMATION& newContext, til::size old
         WriteDECAWM(WI_IsFlagSet(screenInfo.OutputMode, ENABLE_WRAP_AT_EOL_OUTPUT));
     };
 
-    WriteASB(false);
+    WriteASB(_io->_secondaryScreenShown);
     dumpScreenInfo(main);
 
     if (hasAltBuffer)

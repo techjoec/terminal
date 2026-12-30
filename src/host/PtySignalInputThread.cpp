@@ -183,7 +183,7 @@ void PtySignalInputThread::_DoResizeWindow(const ResizeWindowData& data)
         return;
     }
 
-    _api.ResizeWindow(data.sx, data.sy);
+    _api.ResizeFromTerminal(data.sx, data.sy);
 }
 
 void PtySignalInputThread::_DoClearBuffer(const bool keepCursorRow) const

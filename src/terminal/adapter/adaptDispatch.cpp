@@ -3217,6 +3217,12 @@ void AdaptDispatch::_EraseAll()
     // start of the buffer, then we shouldn't move down at all.
     const auto lastChar = textBuffer.GetLastNonSpaceCharacter();
     auto newPageTop = lastChar == til::point{} ? 0 : lastChar.y + 1;
+    // The ConPTY buffer is only as tall as the page, so there's nowhere to move to.
+    // We must not record the rows as scrolled off either, as ED 2 is supposed to erase them.
+    if (_api.IsConPTY())
+    {
+        newPageTop = page.Top();
+    }
     auto newPageBottom = newPageTop + pageHeight;
     const auto delta = newPageBottom - bufferHeight;
     if (delta > 0)

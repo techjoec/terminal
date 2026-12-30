@@ -15,6 +15,16 @@ namespace Microsoft::Console::VirtualTerminal
     class VtIo
     {
     public:
+        // A cursor position we've asked the terminal for. After a resize it also tells us
+        // which row of the terminal our text is on (see SCREEN_INFORMATION::ApplyConptyResize).
+        struct CursorRequest
+        {
+            SCREEN_INFORMATION* screen = nullptr;
+            uint32_t resizeCount = 0;
+            til::CoordType column = 0;
+            int64_t row = 0;
+        };
+
         struct Writer
         {
             Writer() = default;
@@ -42,7 +52,7 @@ namespace Microsoft::Console::VirtualTerminal
             void WriteSGR1006(bool enabled) const;
             void WriteDECAWM(bool enabled) const;
             void WriteASB(bool enabled) const;
-            bool WriteDSRCPR() const;
+            bool WriteDSRCPR(const CursorRequest& request = {}) const;
             void WriteWindowVisibility(bool visible) const;
             void WriteWindowTitle(std::wstring_view title) const;
             void WriteAttributes(const TextAttribute& attributes) const;
@@ -68,6 +78,14 @@ namespace Microsoft::Console::VirtualTerminal
         til::enumset<DeviceAttribute, uint64_t> GetDeviceAttributes() const noexcept;
         void SendCloseEvent();
         void CreatePseudoWindow();
+
+        // The primary screen is the one the terminal shows on its main screen.
+        // All others are shown on its alternate screen.
+        void SetPrimaryScreen(SCREEN_INFORMATION* screen) noexcept;
+        SCREEN_INFORMATION* GetPrimaryScreen() const noexcept;
+        void ForgetScreen(const SCREEN_INFORMATION* screen) noexcept;
+        std::optional<CursorRequest> PopCursorRequest();
+        bool HasCursorRequests() const noexcept;
 
     private:
         enum class State : uint8_t
@@ -105,6 +123,10 @@ namespace Microsoft::Console::VirtualTerminal
         bool _overlappedPending = false;
         bool _writerRestoreCursor = false;
         bool _writerTainted = false;
+
+        SCREEN_INFORMATION* _primaryScreen = nullptr;
+        bool _secondaryScreenShown = false;
+        std::deque<CursorRequest> _cursorRequests;
 
         State _state = State::Uninitialized;
         bool _lookingForCursorPosition = false;

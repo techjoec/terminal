@@ -189,7 +189,7 @@ namespace Microsoft::Console::VirtualTerminal
     private:
         const std::unique_ptr<IInteractDispatch> _pDispatch;
         std::atomic<bool> _receivedDA1{ false };
-        std::atomic<bool> _captureNextCursorPositionReport{ false };
+        std::atomic<int> _pendingCursorPositionReports{ 0 };
         bool _encounteredWin32InputModeSequence = false;
         DWORD _mouseButtonState = 0;
         std::chrono::milliseconds _doubleClickTime;

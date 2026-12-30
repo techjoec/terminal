@@ -52,6 +52,12 @@ using namespace Microsoft::Console::Interactivity;
     if (SUCCEEDED_NTSTATUS(Status))
     {
         gci.ScreenBuffers[0].IncrementOriginalScreenBuffer();
+
+        if (gci.IsInVtIoMode())
+        {
+            gci.GetVtIo()->SetPrimaryScreen(gci.ScreenBuffers);
+            gci.ScreenBuffers->GetTextBuffer().EnableHistory();
+        }
     }
 
     return Status;
@@ -440,6 +446,13 @@ void ScrollRegion(SCREEN_INFORMATION& screenInfo,
 void SetActiveScreenBuffer(SCREEN_INFORMATION& screenInfo)
 {
     auto& gci = ServiceLocator::LocateGlobals().getConsoleInformation();
+
+    if (const auto primary = gci.GetVtIo()->GetPrimaryScreen();
+        primary && gci.pCurrentScreenBuffer == primary && &screenInfo.GetMainBuffer() != primary)
+    {
+        primary->RememberBeforeHiding();
+    }
+
     gci.SetActiveOutputBuffer(screenInfo);
 
     // set font

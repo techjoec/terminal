@@ -54,6 +54,7 @@ public:
     void ShowWindow(bool showOrHide) override;
 
     bool ResizeWindow(const til::CoordType width, const til::CoordType height) override;
+    bool ResizeFromTerminal(const til::CoordType width, const til::CoordType height);
 
     void SetCodePage(const unsigned int codepage) override;
     void ResetCodePage() override;
@@ -77,5 +78,7 @@ public:
     void ShowNotification(std::wstring_view title, std::wstring_view body) override;
 
 private:
+    bool _resizeWindow(const til::CoordType width, const til::CoordType height);
+
     Microsoft::Console::IIoProvider& _io;
 };

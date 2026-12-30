@@ -372,6 +372,43 @@ void ConhostInternalGetSet::PlayMidiNote(const int noteNumber, const int velocit
 // - True if handled successfully. False otherwise.
 bool ConhostInternalGetSet::ResizeWindow(const til::CoordType sColumns, const til::CoordType sRows)
 {
+    auto& gci = ServiceLocator::LocateGlobals().getConsoleInformation();
+
+    // Under ConPTY the window belongs to the terminal, and it'll receive this very request with the
+    // rest of the text. If it agrees to it, we'll be told about the new size like for any other resize.
+    // If it doesn't, nothing happened. Resizing ahead of time would put us out of sync with it.
+    if (gci.IsInVtIoMode() && gci.GetVtIo()->GetPrimaryScreen())
+    {
+        return true;
+    }
+
+    return _resizeWindow(sColumns, sRows);
+}
+
+// Routine Description:
+// - Same as ResizeWindow, but for when the terminal tells us that its size has changed.
+bool ConhostInternalGetSet::ResizeFromTerminal(const til::CoordType sColumns, const til::CoordType sRows)
+{
+    if (sColumns <= 0 || sRows <= 0 || sColumns >= SHRT_MAX || sRows >= SHRT_MAX)
+    {
+        return false;
+    }
+
+    auto& gci = ServiceLocator::LocateGlobals().getConsoleInformation();
+    auto& screenInfo = _io.GetActiveOutputBuffer();
+
+    if (gci.IsInVtIoMode() && gci.GetVtIo()->GetPrimaryScreen() && &screenInfo == &screenInfo.GetMainBuffer())
+    {
+        screenInfo.ResizeFromTerminal({ sColumns, sRows });
+        screenInfo.RequestConptyResizeSync();
+        return true;
+    }
+
+    return _resizeWindow(sColumns, sRows);
+}
+
+bool ConhostInternalGetSet::_resizeWindow(const til::CoordType sColumns, const til::CoordType sRows)
+{
     // Ensure we can safely use gsl::narrow_cast<short>(...).
     if (sColumns <= 0 || sRows <= 0 || sColumns > SHRT_MAX || sRows > SHRT_MAX)
     {

@@ -140,7 +140,7 @@ void InteractDispatch::WindowManipulation(const DispatchTypes::WindowManipulatio
     case DispatchTypes::WindowManipulationType::ResizeWindowInCharacters:
         // TODO:GH#1765 We should introduce a better `ResizeConpty` function to
         // ConhostInternalGetSet, that specifically handles a conpty resize.
-        _api.ResizeWindow(parameter2.value_or(0), parameter1.value_or(0));
+        _api.ResizeFromTerminal(parameter2.value_or(0), parameter1.value_or(0));
         break;
     default:
         break;
@@ -155,6 +155,21 @@ void InteractDispatch::WindowManipulation(const DispatchTypes::WindowManipulatio
 // - col: The column to move the cursor to.
 void InteractDispatch::MoveCursor(const VTInt row, const VTInt col)
 {
+    const auto vtIo = ServiceLocator::LocateGlobals().getConsoleInformation().GetVtIo();
+    if (const auto request = vtIo->PopCursorRequest())
+    {
+        if (request->screen)
+        {
+            request->screen->ApplyConptyResize(request->resizeCount, request->row, request->column, { col - 1, row - 1 });
+            return;
+        }
+        // We've asked again since. Only the latest response is up to date.
+        if (vtIo->HasCursorRequests())
+        {
+            return;
+        }
+    }
+
     const auto& api = ServiceLocator::LocateGlobals().api;
     auto& info = ServiceLocator::LocateGlobals().getConsoleInformation().GetActiveOutputBuffer();
 

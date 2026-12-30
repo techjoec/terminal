@@ -166,6 +166,16 @@ public:
     void ResetConptyCursorPositionMayBeWrong() noexcept;
     void WaitForConptyCursorPositionToBeSynchronized() noexcept;
 
+    // ConPTY: The window, and what's on it, belongs to the terminal. These functions keep our copy in step with it.
+    void ResizeFromTerminal(til::size size);
+    bool AskTerminalToResize(til::size size);
+    void RequestConptyResizeSync() noexcept;
+    void ApplyConptyResize(uint32_t resizeCount, int64_t row, til::CoordType column, til::point reported);
+    bool IsConptyResizePending() const noexcept;
+    void WaitForConptyResize() noexcept;
+    void RememberBeforeHiding() noexcept;
+    bool IsUnchangedSinceHidden() const noexcept;
+
     DWORD OutputMode = ENABLE_PROCESSED_OUTPUT | ENABLE_WRAP_AT_EOL_OUTPUT;
     short WheelDelta = 0;
     short HWheelDelta = 0;
@@ -191,6 +201,9 @@ private:
 
     // Cursor
     void _makeCursorVisible();
+    bool _askTerminalForCursor();
+    bool _isConptyPrimary() const noexcept;
+    bool _isConptySecondary() const noexcept;
 
     // Rendering / Viewport
     void _setDesiredFont(FontInfoDesired newFont);
@@ -226,6 +239,12 @@ private:
     // The LSB indicates whether the cursor position may be wrong. 0 = correct, 1 = may be wrong.
     // The other 31 bit are a generation count to avoid TOCTOU issues in WaitForConptyCursorPositionToBeSynchronized.
     std::atomic<uint32_t> _conptyCursorPositionGeneration{ 0 };
+    // True after a resize, until we know which row of the terminal our text is on.
+    std::atomic<bool> _conptyRowsMayBeShifted{ false };
+    uint32_t _conptyResizeCount = 0;
+    uint32_t _conptyResizeCountAsked = 0;
+    uint64_t _hiddenMutationId = 0;
+    til::point _hiddenCursorPosition;
 
 #ifdef UNIT_TESTING
     friend class TextBufferIteratorTests;

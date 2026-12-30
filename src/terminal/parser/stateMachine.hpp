@@ -83,6 +83,8 @@ namespace Microsoft::Console::VirtualTerminal
         void ProcessCharacter(const wchar_t wch);
         void ProcessString(const std::wstring_view string);
         bool IsProcessingLastCharacter() const noexcept;
+        // True if we're not in the middle of a VT sequence.
+        bool IsGround() const noexcept { return _state == VTStates::Ground; }
 
         void InjectSequence(InjectionType type);
         const til::small_vector<Injection, 8>& GetInjections() const noexcept;

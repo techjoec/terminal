@@ -98,7 +98,7 @@ InputStateMachineEngine::InputStateMachineEngine(std::unique_ptr<IInteractDispat
 
 void InputStateMachineEngine::CaptureNextCursorPositionReport() noexcept
 {
-    _captureNextCursorPositionReport.store(true, std::memory_order_relaxed);
+    _pendingCursorPositionReports.fetch_add(1, std::memory_order_relaxed);
 }
 
 void InputStateMachineEngine::WaitUntilDA1(DWORD timeout) noexcept
@@ -116,7 +116,7 @@ void InputStateMachineEngine::WaitUntilDA1(DWORD timeout) noexcept
 
     // VtIo first sends a DSR CPR and then a DA1 request.
     // If we encountered a DA1 response here, the DSR request is definitely done now.
-    _captureNextCursorPositionReport.store(false, std::memory_order_relaxed);
+    _pendingCursorPositionReports.store(0, std::memory_order_relaxed);
 }
 
 void InputStateMachineEngine::UnknownSequence() noexcept
@@ -404,8 +404,10 @@ bool InputStateMachineEngine::ActionCsiDispatch(const VTID id, const VTParameter
         // The F3 case is special - it shares a code with the DeviceStatusResponse.
         // If we're looking for that response, then do that, and break out.
         // Else, fall though to the _GetCursorKeysModifierState handler.
-        if (_captureNextCursorPositionReport.exchange(false, std::memory_order_relaxed))
+        // Requests and responses both only happen under the console lock, so this doesn't race.
+        if (_pendingCursorPositionReports.load(std::memory_order_relaxed) > 0)
         {
+            _pendingCursorPositionReports.fetch_sub(1, std::memory_order_relaxed);
             _pDispatch->MoveCursor(parameters.at(0), parameters.at(1));
             return true;
         }

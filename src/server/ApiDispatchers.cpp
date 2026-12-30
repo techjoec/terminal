@@ -11,6 +11,10 @@
 #include "../host/srvinit.h"
 #include "../host/cmdline.h"
 
+#include "../interactivity/inc/ServiceLocator.hpp"
+
+using Microsoft::Console::Interactivity::ServiceLocator;
+
 // Assumes that it will find <m> in the calling environment.
 #define TraceConsoleAPICallWithOrigin(ApiName, ...)                  \
     TraceLoggingWrite(                                               \
@@ -298,6 +302,9 @@ constexpr T saturate(auto val)
     size_t cbWritten;
 
     const std::span<char> outputBuffer(reinterpret_cast<char*>(pvBuffer), cbBufferSize);
+    // The input line starts wherever the cursor is, so we need to get that right first.
+    ServiceLocator::LocateGlobals().getConsoleInformation().GetActiveOutputBuffer().WaitForConptyResize();
+
     auto hr = m->_pApiRoutines->ReadConsoleImpl(*pInputBuffer,
                                                 outputBuffer,
                                                 cbWritten, // We must set the reply length in bytes.
@@ -348,6 +355,7 @@ constexpr T saturate(auto val)
     RETURN_HR_IF_NULL(E_HANDLE, HandleData);
     SCREEN_INFORMATION* pScreenInfo;
     RETURN_IF_FAILED(HandleData->GetScreenBuffer(GENERIC_WRITE, &pScreenInfo));
+    pScreenInfo->GetActiveBuffer().WaitForConptyResize();
 
     // Get input parameter buffer
     PVOID pvBuffer;
@@ -424,6 +432,7 @@ constexpr T saturate(auto val)
     RETURN_HR_IF_NULL(E_HANDLE, HandleData);
     SCREEN_INFORMATION* pScreenInfo;
     RETURN_IF_FAILED(HandleData->GetScreenBuffer(GENERIC_WRITE, &pScreenInfo));
+    pScreenInfo->GetActiveBuffer().WaitForConptyResize();
 
     HRESULT hr;
     size_t amountWritten;
@@ -499,6 +508,7 @@ constexpr T saturate(auto val)
     SCREEN_INFORMATION* pObj;
     RETURN_IF_FAILED(pObjectHandle->GetScreenBuffer(GENERIC_WRITE, &pObj));
 
+    ServiceLocator::LocateGlobals().getConsoleInformation().GetActiveOutputBuffer().WaitForConptyResize();
     m->_pApiRoutines->SetConsoleActiveScreenBufferImpl(*pObj);
     return S_OK;
 }
@@ -672,6 +682,14 @@ constexpr T saturate(auto val)
     ex.wAttributes = a->Attributes;
     ex.wPopupAttributes = a->PopupAttributes;
 
+    // If a terminal shows this screen, then its size isn't ours to change.
+    // Applications use this function for colors, so we don't bother the terminal with it either.
+    if (pObj->AskTerminalToResize({}))
+    {
+        ex.dwSize = til::unwrap_coord_size(pObj->GetBufferSize().Dimensions());
+        ex.srWindow = til::unwrap_exclusive_small_rect(pObj->GetViewport().ToExclusive());
+    }
+
     return m->_pApiRoutines->SetConsoleScreenBufferInfoExImpl(*pObj, ex);
 }
 
@@ -690,6 +708,13 @@ constexpr T saturate(auto val)
     SCREEN_INFORMATION* pObj;
     RETURN_IF_FAILED(pObjectHandle->GetScreenBuffer(GENERIC_WRITE, &pObj));
 
+    // If a terminal shows this screen, then the buffer is always as large as its window.
+    // We report success, because applications tend to give up otherwise. They can tell by the size they get back.
+    if (a->Size.X > 0 && a->Size.Y > 0 && pObj->AskTerminalToResize({}))
+    {
+        return S_OK;
+    }
+
     return m->_pApiRoutines->SetConsoleScreenBufferSizeImpl(*pObj, til::wrap_coord_size(a->Size));
 }
 
@@ -707,6 +732,7 @@ constexpr T saturate(auto val)
 
     SCREEN_INFORMATION* pObj;
     RETURN_IF_FAILED(pObjectHandle->GetScreenBuffer(GENERIC_WRITE, &pObj));
+    pObj->GetActiveBuffer().WaitForConptyResize();
 
     return m->_pApiRoutines->SetConsoleCursorPositionImpl(*pObj, til::wrap_coord(a->CursorPosition));
 }
@@ -752,6 +778,7 @@ constexpr T saturate(auto val)
 
     SCREEN_INFORMATION* pObj;
     RETURN_IF_FAILED(pObjectHandle->GetScreenBuffer(GENERIC_WRITE, &pObj));
+    pObj->GetActiveBuffer().WaitForConptyResize();
 
     if (a->Unicode)
     {
@@ -810,7 +837,20 @@ constexpr T saturate(auto val)
     SCREEN_INFORMATION* pObj;
     RETURN_IF_FAILED(pObjectHandle->GetScreenBuffer(GENERIC_WRITE, &pObj));
 
-    return m->_pApiRoutines->SetConsoleWindowInfoImpl(*pObj, a->Absolute, til::wrap_small_rect(a->Window));
+    // If a terminal shows this screen, then all we can do is ask it to resize its window.
+    const auto window = til::wrap_small_rect(a->Window);
+    til::size size{ window.right - window.left + 1, window.bottom - window.top + 1 };
+    if (!a->Absolute)
+    {
+        const auto current = pObj->GetViewport().Dimensions();
+        size = { current.width + window.right - window.left, current.height + window.bottom - window.top };
+    }
+    if (size.width > 0 && size.height > 0 && pObj->AskTerminalToResize(size))
+    {
+        return S_OK;
+    }
+
+    return m->_pApiRoutines->SetConsoleWindowInfoImpl(*pObj, a->Absolute, window);
 }
 
 [[nodiscard]] HRESULT ApiDispatchers::ServerReadConsoleOutputString(_Inout_ CONSOLE_API_MSG* const m,
@@ -830,6 +870,7 @@ constexpr T saturate(auto val)
 
     SCREEN_INFORMATION* pScreenInfo;
     RETURN_IF_FAILED(pObjectHandle->GetScreenBuffer(GENERIC_READ, &pScreenInfo));
+    pScreenInfo->GetActiveBuffer().WaitForConptyResize();
 
     size_t written;
     switch (a->StringType)
@@ -939,6 +980,7 @@ constexpr T saturate(auto val)
     RETURN_HR_IF_NULL(E_HANDLE, HandleData);
     SCREEN_INFORMATION* pScreenInfo;
     RETURN_IF_FAILED(HandleData->GetScreenBuffer(GENERIC_WRITE, &pScreenInfo));
+    pScreenInfo->GetActiveBuffer().WaitForConptyResize();
 
     // Validate parameters
     size_t regionArea;
@@ -980,6 +1022,7 @@ constexpr T saturate(auto val)
     RETURN_HR_IF_NULL(E_HANDLE, HandleData);
     SCREEN_INFORMATION* pScreenInfo;
     RETURN_IF_FAILED(HandleData->GetScreenBuffer(GENERIC_WRITE, &pScreenInfo));
+    pScreenInfo->GetActiveBuffer().WaitForConptyResize();
 
     // Get input parameter buffer
     PVOID pvBuffer;
@@ -1070,6 +1113,7 @@ constexpr T saturate(auto val)
 
     SCREEN_INFORMATION* pScreenInfo;
     RETURN_IF_FAILED(pObjectHandle->GetScreenBuffer(GENERIC_READ, &pScreenInfo));
+    pScreenInfo->GetActiveBuffer().WaitForConptyResize();
 
     // Validate parameters
     size_t regionArea;

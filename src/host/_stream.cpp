@@ -494,6 +494,10 @@ try
     {
         WriteCharsVT(screenInfo, str);
     }
+
+    // The text may have returned us to a main screen that got resized in the meantime,
+    // or it may have completed the VT sequence that kept us from asking earlier.
+    ServiceLocator::LocateGlobals().getConsoleInformation().GetActiveOutputBuffer().RequestConptyResizeSync();
     return S_OK;
 }
 CATCH_RETURN()

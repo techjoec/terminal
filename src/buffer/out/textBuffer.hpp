@@ -159,6 +159,15 @@ public:
 
     void ResizeTraditional(const til::size newSize);
 
+    // ConPTY: rows that scrolled off the top. They let us follow a terminal that
+    // brings rows back from its scrollback when its window grows.
+    void EnableHistory();
+    void ClearHistory() noexcept;
+    bool HasHistory() const noexcept;
+    int64_t GetScrolledOffCount() const noexcept;
+    void ShiftRows(til::CoordType delta);
+    static void ReflowWithHistory(TextBuffer& oldBuffer, TextBuffer& newBuffer);
+
     void SetAsActiveBuffer(const bool isActiveBuffer) noexcept;
     bool IsActiveBuffer() const noexcept;
 
@@ -411,6 +420,13 @@ private:
 
     Cursor _cursor;
     bool _isActiveBuffer = false;
+
+    static constexpr til::CoordType _historyLimit = 1000;
+    std::unique_ptr<TextBuffer> _history;
+    til::CoordType _historyCount = 0;
+    int64_t _scrolledOffCount = 0;
+
+    void _pushHistory(const ROW& row);
 
 #ifdef UNIT_TESTING
     friend class TextBufferTests;

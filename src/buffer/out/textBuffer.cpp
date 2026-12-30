@@ -813,6 +813,11 @@ void TextBuffer::IncrementCircularBuffer(const TextAttribute& fillAttributes)
     // Prune hyperlinks to delete obsolete references
     _PruneHyperlinks();
 
+    if (_history)
+    {
+        _pushHistory(GetRowByOffset(0));
+    }
+
     // Second, clean out the old "first row" as it will become the "last row" of the buffer after the circle is performed.
     GetMutableRowByOffset(0).Reset(fillAttributes);
     {
@@ -1075,6 +1080,7 @@ til::point TextBuffer::BufferToScreenPosition(const til::point position) const
 //   and the default current color attributes
 void TextBuffer::Reset() noexcept
 {
+    ClearHistory();
     _decommit(0);
     _initialAttributes = _currentAttributes;
 }
@@ -1084,6 +1090,8 @@ void TextBuffer::Reset() noexcept
 // - rowsToKeep: the number of rows to keep in the buffer.
 void TextBuffer::ClearScrollback(const til::CoordType newFirstRow, const til::CoordType rowsToKeep)
 {
+    ClearHistory();
+
     // We're already at the top? don't clear anything. There's no scrollback.
     if (newFirstRow < 0)
     {
@@ -1098,6 +1106,137 @@ void TextBuffer::ClearScrollback(const til::CoordType newFirstRow, const til::Co
 
     // Decommit any remaining pages that are no longer needed.
     _decommit(keep);
+}
+
+// Starts keeping a copy of the rows that scroll off the top of this buffer.
+void TextBuffer::EnableHistory()
+{
+    if (!_history)
+    {
+        _history = std::make_unique<TextBuffer>(til::size{ _width, _historyLimit }, _initialAttributes, 0, false, _renderer);
+        _historyCount = 0;
+    }
+}
+
+void TextBuffer::ClearHistory() noexcept
+{
+    _historyCount = 0;
+}
+
+bool TextBuffer::HasHistory() const noexcept
+{
+    return _history != nullptr;
+}
+
+// The number of rows that have scrolled off the top so far. Adding a row's offset
+// to it yields a number that stays with the row's text while the buffer scrolls.
+int64_t TextBuffer::GetScrolledOffCount() const noexcept
+{
+    return _scrolledOffCount;
+}
+
+void TextBuffer::_pushHistory(const ROW& row)
+{
+    if (_historyCount >= _historyLimit)
+    {
+        _history->IncrementCircularBuffer();
+    }
+    else
+    {
+        _historyCount++;
+    }
+
+    auto& target = _history->GetMutableRowByOffset(_historyCount - 1);
+    target.Reset(_initialAttributes);
+    target.CopyFrom(row);
+
+    // Hyperlinks get pruned once no row in the buffer refers to them. We don't count.
+    for (auto& run : target.Attributes().runs())
+    {
+        run.value.SetHyperlinkId(0);
+    }
+
+    _scrolledOffCount++;
+}
+
+// Moves all rows down (delta > 0) or up (delta < 0). Rows that leave at the top go into the
+// history, and rows that enter at the top come from it, or are blank if there are none left.
+void TextBuffer::ShiftRows(til::CoordType delta)
+{
+    delta = std::clamp(delta, -_height, _height);
+
+    for (; delta < 0; ++delta)
+    {
+        IncrementCircularBuffer(_initialAttributes);
+    }
+
+    if (delta > 0)
+    {
+        ScrollRows(0, _height - delta, delta);
+
+        for (auto y = delta - 1; y >= 0; --y)
+        {
+            auto& target = GetMutableRowByOffset(y);
+            target.Reset(_initialAttributes);
+            if (_history && _historyCount > 0)
+            {
+                _historyCount--;
+                target.CopyFrom(_history->GetRowByOffset(_historyCount));
+            }
+        }
+
+        _scrolledOffCount -= delta;
+    }
+
+    TriggerRedrawAll();
+}
+
+// Same as Reflow(), but lines that began in the history are rewrapped as a whole, and
+// rows that don't fit into the new buffer end up in its history instead of being lost.
+void TextBuffer::ReflowWithHistory(TextBuffer& oldBuffer, TextBuffer& newBuffer)
+{
+    const auto historyCount = oldBuffer._history ? oldBuffer._historyCount : 0;
+    const auto oldCursor = oldBuffer.GetCursor().GetPosition();
+
+    TextBuffer combined{ til::size{ oldBuffer._width, historyCount + oldBuffer._height }, oldBuffer._initialAttributes, 0, false, oldBuffer._renderer };
+    for (til::CoordType y = 0; y < historyCount; ++y)
+    {
+        combined.GetMutableRowByOffset(y).CopyFrom(oldBuffer._history->GetRowByOffset(y));
+    }
+    for (til::CoordType y = 0; y < oldBuffer._height; ++y)
+    {
+        oldBuffer.CopyRow(y, historyCount + y, combined);
+    }
+    combined.CopyProperties(oldBuffer);
+    combined.CopyHyperlinkMaps(oldBuffer);
+    combined.GetCursor().SetPosition({ oldCursor.x, historyCount + oldCursor.y });
+
+    // Twice as many rows as the text could need, as wide glyphs may leave a gap at the end of each row.
+    // This only reserves address space. Memory gets committed as rows are used.
+    const auto rowsPerRow = (oldBuffer._width + newBuffer._width - 1) / newBuffer._width;
+    TextBuffer reflowed{ til::size{ newBuffer._width, (historyCount + oldBuffer._height) * rowsPerRow * 2 + newBuffer._height }, newBuffer._initialAttributes, 0, false, newBuffer._renderer };
+    PositionInformation position{ .mutableViewportTop = historyCount, .visibleViewportTop = til::CoordTypeMax };
+    Reflow(combined, reflowed, nullptr, &position);
+
+    // Just like Reflow() we keep the first row in place, unless we need to make space for the last one.
+    const auto cursor = reflowed.GetCursor().GetPosition();
+    const auto lastRow = std::max(cursor.y, reflowed.GetLastNonSpaceCharacter().y);
+    auto top = std::max(position.mutableViewportTop, lastRow - newBuffer._height + 1);
+    top = std::clamp(top, 0, cursor.y);
+
+    newBuffer.EnableHistory();
+    for (auto y = std::max(0, top - _historyLimit); y < top; ++y)
+    {
+        newBuffer._pushHistory(reflowed.GetRowByOffset(y));
+    }
+    for (til::CoordType y = 0; y < newBuffer._height; ++y)
+    {
+        reflowed.CopyRow(top + y, y, newBuffer);
+    }
+    newBuffer.CopyProperties(oldBuffer);
+    newBuffer.CopyHyperlinkMaps(oldBuffer);
+    newBuffer.GetCursor().SetSize(oldBuffer.GetCursor().GetSize());
+    newBuffer.GetCursor().SetPosition({ cursor.x, cursor.y - top });
 }
 
 // Routine Description:

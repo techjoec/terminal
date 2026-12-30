@@ -489,6 +489,7 @@ void ApiRoutines::SetConsoleActiveScreenBufferImpl(SCREEN_INFORMATION& newContex
         }
 
         SetActiveScreenBuffer(newContext.GetActiveBuffer());
+        gci.GetActiveOutputBuffer().RequestConptyResizeSync();
     }
     CATCH_LOG();
 }

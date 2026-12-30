@@ -179,6 +179,7 @@ void SCREEN_INFORMATION::s_RemoveScreenBuffer(_In_ SCREEN_INFORMATION* const pSc
 
     gci.GetActiveInputBuffer()->WaitQueue.CancelWaitersForScreenBuffer(pScreenInfo);
     gci.OutputQueue.CancelWaitersForScreenBuffer(pScreenInfo);
+    gci.GetVtIo()->ForgetScreen(pScreenInfo);
 
     if (pScreenInfo == gci.ScreenBuffers)
     {
@@ -1140,7 +1141,11 @@ void SCREEN_INFORMATION::_InternalSetViewportSize(const til::size* const pcoordS
     auto& gci = ServiceLocator::LocateGlobals().getConsoleInformation();
     if (gci.HasPendingCookedRead())
     {
-        gci.CookedReadData().RedrawAfterResize();
+        // If we don't know yet where the terminal moved the text to, ApplyConptyResize() will do this.
+        if (!IsConptyResizePending())
+        {
+            gci.CookedReadData().RedrawAfterResize();
+        }
         MakeCurrentCursorVisible();
     }
 }
@@ -1314,7 +1319,14 @@ try
     // Also save the distance to the virtual bottom so it can be restored after the resize
     const auto cursorDistanceFromBottom = _virtualBottom - _textBuffer->GetCursor().GetPosition().y;
 
-    TextBuffer::Reflow(*_textBuffer.get(), *newTextBuffer.get());
+    if (_textBuffer->HasHistory())
+    {
+        TextBuffer::ReflowWithHistory(*_textBuffer, *newTextBuffer);
+    }
+    else
+    {
+        TextBuffer::Reflow(*_textBuffer.get(), *newTextBuffer.get());
+    }
 
     // Since the reflow doesn't preserve the virtual bottom, we try and
     // estimate where it ought to be by making it the same distance from
@@ -1396,7 +1408,8 @@ NT_CATCH_RETURN()
     // repaint it after a resize event. So it doesn't really matter. However, in
     // that short time window, after resizing the terminal but before the
     // application catches up, this prevents vertical lines
-    if (fWrapText && !_IsAltBuffer())
+    // The same applies to secondary screens, as the terminal shows them on its alternate screen.
+    if (fWrapText && !_IsAltBuffer() && !_isConptySecondary())
     {
         status = ResizeWithReflow(coordNewScreenSize);
     }
@@ -1407,6 +1420,11 @@ NT_CATCH_RETURN()
 
     if (SUCCEEDED_NTSTATUS(status))
     {
+        if (_isConptyPrimary())
+        {
+            _conptyRowsMayBeShifted.store(true, std::memory_order_relaxed);
+            _conptyResizeCount++;
+        }
         SetConptyCursorPositionMayBeWrong();
 
         // Fire off an event to let accessibility apps know the layout has changed.
@@ -1492,15 +1510,13 @@ void SCREEN_INFORMATION::WaitForConptyCursorPositionToBeSynchronized() noexcept
             return;
         }
 
-        auto writer = gci.GetVtWriterForBuffer(this);
-
-        if (!writer || !writer.WriteDSRCPR())
+        // If we already asked where our text went after the last resize, then that response will do.
+        const auto asked = IsConptyResizePending() && _conptyResizeCountAsked == _conptyResizeCount;
+        if (!asked && !_askTerminalForCursor())
         {
             ResetConptyCursorPositionMayBeWrong();
             return;
         }
-
-        writer.Submit();
     }
 
     // If you were to hold the lock, the ConPTY input thread couldn't
@@ -1531,6 +1547,225 @@ void SCREEN_INFORMATION::WaitForConptyCursorPositionToBeSynchronized() noexcept
             break;
         }
     }
+}
+
+bool SCREEN_INFORMATION::_isConptyPrimary() const noexcept
+{
+    auto& gci = ServiceLocator::LocateGlobals().getConsoleInformation();
+    return gci.GetVtIo()->GetPrimaryScreen() == this;
+}
+
+bool SCREEN_INFORMATION::_isConptySecondary() const noexcept
+{
+    auto& gci = ServiceLocator::LocateGlobals().getConsoleInformation();
+    const auto primary = gci.GetVtIo()->GetPrimaryScreen();
+    return primary && primary != this && primary != _psiMainBuffer;
+}
+
+// Asks the terminal for its cursor position, and remembers where our cursor is right now.
+// The response goes to InteractDispatch::MoveCursor().
+bool SCREEN_INFORMATION::_askTerminalForCursor()
+{
+    auto& gci = ServiceLocator::LocateGlobals().getConsoleInformation();
+    auto writer = gci.GetVtWriterForBuffer(this);
+    if (!writer)
+    {
+        return false;
+    }
+
+    VtIo::CursorRequest request;
+    if (IsConptyResizePending())
+    {
+        const auto position = _textBuffer->GetCursor().GetPosition();
+        request.screen = this;
+        request.resizeCount = _conptyResizeCount;
+        request.column = position.x;
+        request.row = _textBuffer->GetScrolledOffCount() + position.y;
+        _conptyResizeCountAsked = _conptyResizeCount;
+    }
+
+    const auto ok = writer.WriteDSRCPR(request);
+    writer.Submit();
+    return ok;
+}
+
+// Resizes this screen because the terminal told us that its size has changed.
+void SCREEN_INFORMATION::ResizeFromTerminal(const til::size size)
+{
+    if (size != GetBufferSize().Dimensions())
+    {
+        LOG_IF_NTSTATUS_FAILED(ResizeScreenBuffer(size, false));
+    }
+    if (size != _viewport.Dimensions() || _viewport.Origin() != til::point{})
+    {
+        SetViewport(Viewport::FromDimensions({}, size), true);
+    }
+
+    auto& gci = ServiceLocator::LocateGlobals().getConsoleInformation();
+    if (gci.HasPendingCookedRead() && !IsConptyResizePending())
+    {
+        gci.CookedReadData().RedrawAfterResize();
+    }
+}
+
+// Applications can't resize this screen if it's shown by a terminal, but the terminal may do so on their behalf.
+// Returns false if there's no terminal involved, in which case the caller needs to do the resize.
+bool SCREEN_INFORMATION::AskTerminalToResize(const til::size size)
+{
+    auto& gci = ServiceLocator::LocateGlobals().getConsoleInformation();
+    if (!gci.IsInVtIoMode())
+    {
+        return false;
+    }
+
+    gci.LockConsole();
+    const auto unlock = wil::scope_exit([&] { gci.UnlockConsole(); });
+
+    if (!gci.GetVtIo()->GetPrimaryScreen())
+    {
+        return false;
+    }
+
+    // If it isn't on the screen, its size is of no concern to the terminal.
+    auto writer = gci.GetVtWriterForBuffer(&GetMainBuffer());
+    if (!writer)
+    {
+        return false;
+    }
+
+    if (size.width > 0 && size.height > 0 && size != GetActiveBuffer().GetViewport().Dimensions())
+    {
+        writer.WriteUTF8(fmt::format(FMT_COMPILE("\x1b[8;{};{}t"), size.height, size.width));
+    }
+
+    writer.Submit();
+    return true;
+}
+
+bool SCREEN_INFORMATION::IsConptyResizePending() const noexcept
+{
+    return _conptyRowsMayBeShifted.load(std::memory_order_relaxed);
+}
+
+// When the terminal got resized it may have moved our text up or down: Some keep the top row in place,
+// others the bottom row, and bring back rows from their scrollback or push some into it. There's no telling
+// which one it is, but we can ask for its cursor position. That's what this function does.
+void SCREEN_INFORMATION::RequestConptyResizeSync() noexcept
+try
+{
+    if (!IsConptyResizePending() || _conptyResizeCountAsked == _conptyResizeCount || !IsActiveScreenBuffer())
+    {
+        return;
+    }
+
+    // We can't put our request into the middle of another VT sequence.
+    if (!_stateMachine || !_stateMachine->IsGround())
+    {
+        return;
+    }
+
+    LOG_HR_IF(E_UNEXPECTED, !_askTerminalForCursor());
+}
+CATCH_LOG()
+
+// The counterpart to RequestConptyResizeSync(). Since the text up to the cursor is the same on both sides,
+// the difference between the two cursor rows is how far our rows are off from the terminal's.
+// - resizeCount, row, column: As stored in the CursorRequest, when we asked.
+// - reported: The cursor position in the terminal, relative to its viewport.
+void SCREEN_INFORMATION::ApplyConptyResize(const uint32_t resizeCount, const int64_t row, const til::CoordType column, const til::point reported)
+{
+    if (!IsConptyResizePending())
+    {
+        ResetConptyCursorPositionMayBeWrong();
+        return;
+    }
+
+    // We've been resized again since we asked. The response is outdated.
+    if (resizeCount != _conptyResizeCount)
+    {
+        RequestConptyResizeSync();
+        if (_conptyResizeCountAsked != _conptyResizeCount)
+        {
+            ResetConptyCursorPositionMayBeWrong();
+        }
+        return;
+    }
+
+    auto& gci = ServiceLocator::LocateGlobals().getConsoleInformation();
+    auto& cursor = _textBuffer->GetCursor();
+    const auto position = cursor.GetPosition();
+    const auto size = _textBuffer->GetSize().Dimensions();
+    const auto cooked = gci.HasPendingCookedRead() && gci.CookedReadData().GetScreenBuffer() == this ? &gci.CookedReadData() : nullptr;
+    // EraseBeforeResize() moves our cursor to the start of the input line. The terminal's is still wherever the user left it.
+    const auto redraw = cooked && cooked->IsRedrawPending();
+    const auto rowsAbove = redraw ? cooked->GetRowsFromOriginToCursor(reported.x) : 0;
+
+    const auto scrolledOff = _textBuffer->GetScrolledOffCount();
+    const auto currentRow = scrolledOff + position.y;
+    // This is the row at the top of the terminal...
+    auto top = row + rowsAbove - reported.y;
+    // ...unless there's been so much text since that it had to scroll.
+    top = std::max(top, currentRow + rowsAbove - (size.height - 1));
+
+    const auto delta = gsl::narrow_cast<til::CoordType>(std::clamp<int64_t>(scrolledOff - top, -size.height, size.height));
+    if (delta != 0)
+    {
+        _textBuffer->ShiftRows(delta);
+    }
+
+    const auto cursorMoved = redraw || currentRow != row || position.x != column;
+    cursor.SetPosition({
+        std::clamp(cursorMoved ? position.x : reported.x, 0, size.width - 1),
+        std::clamp(position.y + delta, 0, size.height - 1),
+    });
+
+    _conptyRowsMayBeShifted.store(false, std::memory_order_relaxed);
+    ResetConptyCursorPositionMayBeWrong();
+
+    if (redraw)
+    {
+        cooked->RedrawAfterResize();
+        // It may have held back on processing input in the meantime.
+        gci.pInputBuffer->WakeUpReadersWaitingForData();
+    }
+    else if (cooked)
+    {
+        cooked->ShiftOrigin(delta);
+    }
+}
+
+// Call this without holding the console lock, before using or changing the contents of this screen.
+// It waits until our rows match those of the terminal again, if we know that they soon will.
+void SCREEN_INFORMATION::WaitForConptyResize() noexcept
+{
+    if (!IsConptyResizePending() || !ConptyCursorPositionMayBeWrong())
+    {
+        return;
+    }
+
+    {
+        auto& gci = ServiceLocator::LocateGlobals().getConsoleInformation();
+        gci.LockConsole();
+        const auto unlock = wil::scope_exit([&] { gci.UnlockConsole(); });
+        RequestConptyResizeSync();
+        if (_conptyResizeCountAsked != _conptyResizeCount)
+        {
+            return;
+        }
+    }
+
+    WaitForConptyCursorPositionToBeSynchronized();
+}
+
+void SCREEN_INFORMATION::RememberBeforeHiding() noexcept
+{
+    _hiddenMutationId = _textBuffer->GetLastMutationId();
+    _hiddenCursorPosition = _textBuffer->GetCursor().GetPosition();
+}
+
+bool SCREEN_INFORMATION::IsUnchangedSinceHidden() const noexcept
+{
+    return _hiddenMutationId == _textBuffer->GetLastMutationId() && _hiddenCursorPosition == _textBuffer->GetCursor().GetPosition();
 }
 
 // Routine Description:
@@ -1872,6 +2107,14 @@ void SCREEN_INFORMATION::_handleDeferredResize(SCREEN_INFORMATION& siMain)
     else if (siMain._deferredPtyResize.has_value())
     {
         const auto newViewSize = siMain._deferredPtyResize.value();
+
+        if (siMain._isConptyPrimary())
+        {
+            siMain._deferredPtyResize = std::nullopt;
+            siMain.ResizeFromTerminal(newViewSize);
+            return;
+        }
+
         // Tricky! We want to make sure to resize the actual main buffer
         // here, not just change the size of the viewport. When they resized
         // the alt buffer, the dimensions of the alt buffer changed. We

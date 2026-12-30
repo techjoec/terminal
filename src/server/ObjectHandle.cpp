@@ -282,6 +282,7 @@ INPUT_READ_HANDLE_DATA* ConsoleHandleData::GetClientInput() const
             auto& newContext = gci.GetActiveOutputBuffer();
             writer.WriteScreenInfo(newContext, oldSize);
             writer.Submit();
+            newContext.RequestConptyResizeSync();
         }
     }
 

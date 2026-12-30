@@ -33,6 +33,9 @@ public:
 
     void EraseBeforeResize();
     void RedrawAfterResize();
+    bool IsRedrawPending() const noexcept;
+    til::CoordType GetRowsFromOriginToCursor(til::CoordType cursorColumn) const;
+    void ShiftOrigin(til::CoordType delta) noexcept;
 
     void SetInsertMode(bool insertMode) noexcept;
     bool IsEmpty() const noexcept;
@@ -166,6 +169,7 @@ private:
     bool _insertMode = false;
     bool _dirty = false;
     bool _redrawPending = false;
+    ULONGLONG _redrawDeadline = 0;
     bool _clearPending = false;
 
     std::optional<til::point> _originInViewport;

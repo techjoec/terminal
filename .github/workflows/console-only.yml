@@ -1,0 +1,50 @@
+name: Console only
+on:
+  push:
+    branches: [ 'ci/**' ]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{github.workflow}}-${{github.ref}}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 90
+    strategy:
+      matrix:
+        arch: [x64]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Discover Visual Studio
+        run: |-
+          $vsWhere = 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe'
+          $devShell = & $vsWhere -products * -latest -prerelease -find **\*DevShell.dll
+          $instance = & $vsWhere -path $devShell -property instanceId
+          "VS_INSTANCE=$instance" >> "$env:GITHUB_ENV"
+          "VS_DEVSHELL=$devShell" >> "$env:GITHUB_ENV"
+      - uses: ./.github/actions/terminal-restore-nuget-vcpkg
+        with:
+          arch: ${{ matrix.arch }}
+          config: Release
+          vs-instance: ${{ env.VS_INSTANCE }}
+          vs-devshell: ${{ env.VS_DEVSHELL }}
+      - name: Build console and its unit tests
+        run: |-
+          Import-Module $env:VS_DEVSHELL
+          Enter-VsDevShell $env:VS_INSTANCE -SkipAutomaticLocation -DevCmdArguments "-arch=x64 -host_arch=x64"
+          $sln = "$PWD\"
+          foreach ($p in 'src\host\exe\Host.EXE.vcxproj', 'src\host\ut_host\Host.UnitTests.vcxproj', 'src\terminal\adapter\ut_adapter\Adapter.UnitTests.vcxproj') {
+            & msbuild $p "/p:SolutionDir=$sln" /p:Platform=x64 /p:Configuration=Release /p:WindowsTerminalBranding=Dev /clp:Verbosity=Minimal /m
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: OpenConsole
+          path: bin/x64/Release/OpenConsole.exe
+          if-no-files-found: error
+      - name: Unit tests
+        run: ./build/scripts/Run-Tests.ps1 -MatchPattern '*unit.test*.dll' -Platform x64 -Configuration Release -AdditionalTaefArguments '/logOutput:Low'
